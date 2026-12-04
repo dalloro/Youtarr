@@ -435,6 +435,37 @@ describe('usePlaylistDetail sorting and pagination', () => {
     expect(result.current.hasMore).toBe(false);
   });
 
+  test('reports a failed loadMore until the next attempt', async () => {
+    let nextPageFails = true;
+    axios.get.mockImplementation((url: string, config?: { params?: { page?: number } }) => {
+      if (url.endsWith('/videos')) {
+        if ((config?.params?.page ?? 1) === 1) {
+          return Promise.resolve({ data: { total: 3, videos: [makeVideo(1), makeVideo(2)] } });
+        }
+        return nextPageFails
+          ? Promise.reject(new Error('Network Error'))
+          : Promise.resolve({ data: { total: 3, videos: [makeVideo(3)] } });
+      }
+      return Promise.resolve({ data: { playlist: { playlist_id: 'PL1' } } });
+    });
+    const { result } = renderHook(() =>
+      usePlaylistDetail({ token: 't', playlistId: 'PL1', pageSize: 2 })
+    );
+    await waitFor(() => expect(result.current.videos).toHaveLength(2));
+
+    await act(async () => {
+      await result.current.loadMore();
+    });
+    expect(result.current.loadMoreFailed).toBe(true);
+
+    nextPageFails = false;
+    await act(async () => {
+      await result.current.loadMore();
+    });
+    expect(result.current.loadMoreFailed).toBe(false);
+    expect(result.current.videos).toHaveLength(3);
+  });
+
   test('loadMore carries the active watchedState filter', async () => {
     axios.get.mockImplementation((url: string, config?: { params?: { page?: number } }) => {
       if (url.endsWith('/videos')) {
@@ -465,10 +496,10 @@ describe('usePlaylistDetail sorting and pagination', () => {
     );
   });
 
-  test('markVideoIgnored flips the ignored flag locally without refetching', async () => {
+  test('markVideosIgnored flips the ignored flag of the given rows locally without refetching', async () => {
     axios.get.mockImplementation((url: string) => {
       if (url.endsWith('/videos')) {
-        return Promise.resolve({ data: { total: 1, videos: [makeVideo(1)] } });
+        return Promise.resolve({ data: { total: 3, videos: [makeVideo(1), makeVideo(2), makeVideo(3)] } });
       }
       return Promise.resolve({ data: { playlist: { playlist_id: 'PL1' } } });
     });
@@ -477,14 +508,14 @@ describe('usePlaylistDetail sorting and pagination', () => {
       usePlaylistDetail({ token: 't', playlistId: 'PL1' })
     );
 
-    await waitFor(() => expect(result.current.videos).toHaveLength(1));
+    await waitFor(() => expect(result.current.videos).toHaveLength(3));
     const callsBefore = axios.get.mock.calls.length;
 
     act(() => {
-      result.current.markVideoIgnored('vid1', true);
+      result.current.markVideosIgnored(['vid1', 'vid3'], true);
     });
 
-    expect(result.current.videos[0].ignored).toBe(true);
+    expect(result.current.videos.map((v) => v.ignored)).toEqual([true, false, true]);
     expect(axios.get).toHaveBeenCalledTimes(callsBefore);
   });
 
@@ -603,5 +634,41 @@ describe('usePlaylistDetail.followingRequestedCount', () => {
     const { result } = renderHook(() => usePlaylistDetail({ token: 't', playlistId: 'PL1' }));
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.followingRequestedCount).toBeNull();
+  });
+});
+
+describe('usePlaylistDetail download filter state', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  test('loads how many undownloaded videos the filters skip, and updates it with the meta', async () => {
+    axios.get.mockResolvedValue({ data: { playlist: {}, videos: [], total: 0, filtered_count: 4, filter_error: null } });
+    const { result } = renderHook(() => usePlaylistDetail({ token: 't', playlistId: 'PL1' }));
+    await waitFor(() => expect(result.current.filteredCount).toBe(4));
+    axios.get.mockResolvedValue({ data: { playlist: {}, filtered_count: 1, filter_error: null } });
+    await act(async () => { await result.current.refetchMeta(); });
+    expect(result.current.filteredCount).toBe(1);
+  });
+
+  test('reports a filter the server could not evaluate', async () => {
+    axios.get.mockResolvedValue({ data: { playlist: {}, videos: [], total: 0, filtered_count: 2, filter_error: 'Invalid regex pattern' } });
+    const { result } = renderHook(() => usePlaylistDetail({ token: 't', playlistId: 'PL1' }));
+    await waitFor(() => expect(result.current.filterError).toBe('Invalid regex pattern'));
+  });
+
+  test('clears the filter state when leaving the playlist', async () => {
+    axios.get.mockResolvedValue({ data: { playlist: {}, videos: [], total: 0, filtered_count: 4, filter_error: 'Invalid regex pattern' } });
+    const { result, rerender } = renderHook(({ playlistId }: { playlistId: string | null }) =>
+      usePlaylistDetail({ token: 't', playlistId }), { initialProps: { playlistId: 'PL1' as string | null } });
+    await waitFor(() => expect(result.current.filteredCount).toBe(4));
+    rerender({ playlistId: null });
+    await waitFor(() => expect(result.current.filteredCount).toBeNull());
+    expect(result.current.filterError).toBeNull();
+  });
+
+  test('a response without filter fields leaves them unknown', async () => {
+    axios.get.mockResolvedValue({ data: { playlist: {}, videos: [], total: 0 } });
+    const { result } = renderHook(() => usePlaylistDetail({ token: 't', playlistId: 'PL1' }));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect({ count: result.current.filteredCount, error: result.current.filterError }).toEqual({ count: null, error: null });
   });
 });

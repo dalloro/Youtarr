@@ -1,1 +1,0 @@
-https://img.shields.io/badge/Backend_Coverage-91%25-brightgreen

@@ -12,7 +12,7 @@ const storageUsage = require('./storageUsage');
 const { STORED_BYTES_SQL } = storageUsage;
 const storageGuard = require('./storageGuard');
 const { REMOVAL_REASONS, removedColumns } = require('./videoRemovalState');
-const { checkLibraryRoot, isUnderLibraryCheckPath, libraryCheckCoversRows } = require('./libraryRootCheck');
+const { checkLibraryAvailable, isUnderLibraryCheckPath, libraryCheckCoversRows, folderHoldsPresentVideos } = require('./libraryRootCheck');
 
 // Oldest-first removal (free-space and total-usage strategies) works in
 // batches and stops after a bounded number of them per run.
@@ -95,9 +95,12 @@ class VideoDeletionModule {
         ? path.dirname(filePath)
         : path.dirname(path.dirname(filePath));
 
+      // Same rule as the sweep: an empty folder that present videos are still
+      // on record in stays (see folderHoldsPresentVideos).
       const removed = await cleanupEmptyChannelDirectory(channelDir, baseDir, {
         includeIgnorableFiles: true,
-        anyDepth
+        anyDepth,
+        keepIf: (dir) => folderHoldsPresentVideos(dir, Video)
       });
 
       // With anyDepth the folders above are the user's own layout, not ones
@@ -292,7 +295,7 @@ class VideoDeletionModule {
   // unmounted share. A check that itself fails does not block deletes.
   async _checkLibraryForDeletes() {
     try {
-      return await checkLibraryRoot(configModule.directoryPath);
+      return await checkLibraryAvailable(configModule.directoryPath, Video);
     } catch (err) {
       logger.warn({ err }, 'Could not check the downloads folder before deleting; deleting anyway');
       return null;
@@ -304,7 +307,7 @@ class VideoDeletionModule {
   // libraryRootCheck). A fresh install with nothing recorded, or an empty
   // subfolder no video is stored in, never blocks. Null when fine.
   async _libraryBlock() {
-    const libraryCheck = await checkLibraryRoot(configModule.directoryPath);
+    const libraryCheck = await checkLibraryAvailable(configModule.directoryPath, Video);
     if (!(await libraryCheckCoversRows(libraryCheck, Video, { removed: false }))) return null;
     return { reason: libraryCheck.reason, message: libraryCheck.message };
   }
@@ -574,6 +577,19 @@ ${excludeClause}        ORDER BY timeCreated ASC
       return { removed, errors, skipped: block };
     }
 
+    // An empty folder that present videos are still on record in stays (see
+    // folderHoldsPresentVideos). A lookup that fails keeps the folder and is
+    // reported with the run.
+    const keepIf = async (dir) => {
+      try {
+        return await folderHoldsPresentVideos(dir, Video);
+      } catch (err) {
+        logger.warn({ err, dir }, '[Orphan Cleanup] Could not check which videos are stored in an empty folder; keeping it');
+        errors.push(err.message);
+        return true;
+      }
+    };
+
     try {
       const layoutOf = await libraryLayouts.getLayoutResolver();
       const topLevelDirs = await listSubdirectories(baseDir);
@@ -595,7 +611,8 @@ ${excludeClause}        ORDER BY timeCreated ASC
                 continue;
               }
               const wasRemoved = await cleanupEmptyChannelDirectory(childDir, baseDir, {
-                includeIgnorableFiles: true
+                includeIgnorableFiles: true,
+                keepIf
               });
               if (wasRemoved) {
                 removed.push(childDir);
@@ -613,7 +630,8 @@ ${excludeClause}        ORDER BY timeCreated ASC
         } else {
           // Root-level channel directory
           const wasRemoved = await cleanupEmptyChannelDirectory(dir, baseDir, {
-            includeIgnorableFiles: true
+            includeIgnorableFiles: true,
+            keepIf
           });
           if (wasRemoved) {
             removed.push(dir);

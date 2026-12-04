@@ -53,18 +53,6 @@ jest.mock('./components/VideosPage', () => {
   };
 });
 
-jest.mock('./components/LocalLogin', () => {
-  return function LocalLogin({ setToken }: { setToken: (token: string | null) => void }) {
-    return (
-      <div data-testid="login-page">
-        <button onClick={() => {
-          setToken('mock-token');
-        }}>Mock Login</button>
-      </div>
-    );
-  };
-});
-
 jest.mock('./components/InitialSetup', () => {
   return function InitialSetup({ onSetupComplete }: { onSetupComplete: (token: string) => void }) {
     return (
@@ -82,6 +70,15 @@ jest.mock('./components/ChannelPage', () => {
     return <div data-testid="channel-page">Channel Page Component - Token: {token}</div>;
   };
 });
+
+jest.mock('./components/Settings/Settings', () => ({
+  Settings: () => <div data-testid="settings-page">Settings Component</div>,
+}));
+
+jest.mock('./components/ExternalRequests/RequestsPage', () => ({
+  __esModule: true,
+  default: () => <div data-testid="requests-page">Requests Component</div>,
+}));
 
 jest.mock('./components/ChangelogPage', () => {
   return function ChangelogPage() {
@@ -171,6 +168,7 @@ Object.defineProperty(window, 'matchMedia', {
 beforeEach(() => {
   jest.clearAllMocks();
   setMockLocation('http://localhost/');
+  window.history.replaceState({}, '', '/');
   // Re-apply matchMedia mock - resetMocks:true in jest.config.cjs clears implementations
   Object.defineProperty(window, 'matchMedia', {
     writable: true,
@@ -531,6 +529,69 @@ describe('App Component', () => {
       expect(screen.getByAltText('Youtarr')).toBeInTheDocument();
     });
     // ElfHosted platform sets token via platform-managed auth
+  });
+
+  test('redirects direct Requests navigation when external API is disabled', async () => {
+    localStorageMock.getItem.mockReturnValue('test-token');
+    window.history.replaceState({}, '', '/requests');
+    (global.fetch as jest.Mock).mockImplementation((url) => {
+      if (url === '/getconfig') {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ isPlatformManaged: { externalApiEnabled: false } }),
+        });
+      }
+      if (url === '/api/db-status') {
+        return Promise.resolve({ ok: true, json: async () => ({ status: 'healthy' }) });
+      }
+      if (url === '/setup/status') {
+        return Promise.resolve({ ok: true, json: async () => ({ requiresSetup: false }) });
+      }
+      if (url === '/auth/validate') {
+        return Promise.resolve({ ok: true, json: async () => ({}) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-page')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('requests-page')).not.toBeInTheDocument();
+  });
+
+  test('waits for the config before deciding whether to open Requests', async () => {
+    localStorageMock.getItem.mockReturnValue('test-token');
+    window.history.replaceState({}, '', '/requests');
+    let resolveConfig: (value: unknown) => void = () => undefined;
+    (global.fetch as jest.Mock).mockImplementation((url) => {
+      if (url === '/getconfig') {
+        return new Promise((resolve) => { resolveConfig = resolve; });
+      }
+      if (url === '/api/db-status') {
+        return Promise.resolve({ ok: true, json: async () => ({ status: 'healthy' }) });
+      }
+      if (url === '/setup/status') {
+        return Promise.resolve({ ok: true, json: async () => ({ requiresSetup: false }) });
+      }
+      return Promise.resolve({ ok: true, json: async () => ({}) });
+    });
+
+    render(<App />);
+
+    await waitFor(() => {
+      expect(global.fetch).toHaveBeenCalledWith('/getconfig', expect.anything());
+    });
+    expect(screen.queryByTestId('settings-page')).not.toBeInTheDocument();
+
+    resolveConfig({
+      ok: true,
+      json: async () => ({ isPlatformManaged: { externalApiEnabled: true } }),
+    });
+
+    expect(await screen.findByTestId('requests-page')).toBeInTheDocument();
+    expect(screen.queryByTestId('settings-page')).not.toBeInTheDocument();
   });
 
   test('renders authenticated pages when user has token', async () => {

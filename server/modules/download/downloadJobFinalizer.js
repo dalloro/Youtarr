@@ -18,8 +18,11 @@ const transient403RetryPlanner = require('./transient403RetryPlanner');
 const failureAdvisor = require('./failureAdvisor');
 const failedVideoEnricher = require('./failedVideoEnricher');
 const membersAccess = require('../membersAccess');
+const cookieHealth = require('../cookieHealth');
 const tempSpaceProbe = require('./tempSpaceProbe');
-const { containsHttp403 } = require('./ytdlpStderrSignals');
+const { containsHttp403, containsRejectedCookiesWarning } = require('./ytdlpStderrSignals');
+const { isBotCheck } = require('../ytdlpBotCheck');
+const { KIND, adviceFor, botCheckSummary } = require('../youtubeBlockAdvice');
 const { isSpecificUrlDownloadJob } = require('./jobTypes');
 const { runCompletionSideEffects } = require('./downloadCompletionEffects');
 const {
@@ -48,6 +51,12 @@ const BENIGN_STDERR_WARNING_PATTERNS = [
   // Account-level SABR experiment: the router already broadcast its own
   // warning; the download itself completes on the fallback clients.
   /WARNING:.*SABR-only streaming experiment/i,
+  // SponsorBlock holds segments submitted against an earlier cut of the video;
+  // yt-dlp drops the ones whose duration does not match and uses the rest.
+  /WARNING:.*Some SponsorBlock segments are from a video of different duration/i,
+  // --throttled-rate tripped: yt-dlp re-extracts the formats and resumes the
+  // same download. A video that still fails prints its own ERROR.
+  /WARNING:.*download speed is below throttle limit/i,
 ];
 
 // True when everything yt-dlp wrote to stderr is known-benign warnings (or
@@ -172,8 +181,13 @@ async function finalizeDownloadJob({
   cookiesEnabled = Boolean(configModule.getCookiesPath()),
   // Whether yt-dlp actually got --cookies; preparation drops it for an unusable file.
   cookiesPassed = cookiesEnabled,
+  // membersAccess's key of the cookie file the run started with. A run can
+  // outlive that file, so what it saw must not be pinned on a replacement.
+  cookieKey,
   anonymousRetry = false,
   stdioClosed = true,
+  // The user chose to protect this download from automatic removal.
+  protectVideos = false,
 }) {
   // True once the job's terminal status has been persisted; the catch
   // below must not overwrite it with 'Error' for failures that happen
@@ -188,9 +202,7 @@ async function finalizeDownloadJob({
     let httpForbiddenDetected = router.httpForbiddenDetected;
 
     // Also check the complete stderr buffer for bot detection
-    if (!botDetected && stderrBuffer &&
-        stderrBuffer.includes('Sign in to confirm') &&
-        stderrBuffer.includes('not a bot')) {
+    if (!botDetected && isBotCheck(stderrBuffer)) {
       botDetected = true;
       logger.info('Bot detection found in stderr buffer');
     }
@@ -221,7 +233,12 @@ async function finalizeDownloadJob({
       router.archiveSkippedIds
     );
     // Use successful videos for further processing (archive, database, etc.)
-    videoData = successfulVideos;
+    // The per-video post-processor already saved each video as protected; the
+    // end-of-batch save repeats it for any video that save missed. The flag is
+    // only ever set, never cleared, so a re-download keeps existing protection.
+    videoData = protectVideos
+      ? successfulVideos.map((video) => ({ ...video, protected: true }))
+      : successfulVideos;
 
     // Best-effort: name failed videos from what the DB already knows so
     // history, notifications, and run summaries can identify them.
@@ -229,16 +246,28 @@ async function finalizeDownloadJob({
 
     await downloadResultProcessor.reconcileArchive({ allowRedownload, failedVideosList, videoData, errorTracker });
 
+    const usedCookies = cookiesEnabled && cookiesPassed && !anonymousRetry;
+
     // Best-effort: a failure here only means the next run checks again.
     try {
       await membersAccess.recordDownloadOutcome({
         membersOnlyIds: errorTracker.membersOnlyVideoIds,
         downloadedIds: videoData.map((video) => video.youtubeId),
-        usedCookies: cookiesEnabled && cookiesPassed && !anonymousRetry,
+        usedCookies,
+        cookieKey,
         stderr: stderrBuffer,
       });
     } catch (err) {
       logger.warn({ err, jobId }, 'Could not record members-only access from the download');
+    }
+
+    // Tells the user their cookies stopped working, without holding up the
+    // job. A run that also hit a bot check is left to the scheduled cookie
+    // check: bot checks come and go by IP even with valid cookies.
+    if (usedCookies && !botDetected && containsRejectedCookiesWarning(stderrBuffer)) {
+      cookieHealth.reportDownloadRejection(cookieKey).catch((err) => {
+        logger.warn({ err, jobId }, 'Could not report rejected cookies from the download');
+      });
     }
 
     const wasTerminated = Boolean(timeoutController.shutdownInProgress || timeoutController.shutdownReason || wasManuallyTerminated);
@@ -248,6 +277,14 @@ async function finalizeDownloadJob({
     for (const video of failedVideosList) {
       videoActivity.finish(jobId, video.youtubeId);
     }
+
+    // Set by the Sonarr/Radarr bridge on a repeat try of a grab YouTube
+    // blocked: the first blocked attempt already notified. Read here, before
+    // the terminal update replaces the job's data.
+    const quietBlockedFailure = transient403RetryPlanner.readJobDataValue(
+      jobModule.getJob(jobId)?.data,
+      'quietBlockedFailure'
+    ) === true;
 
     // Auto-retry eligible download failures. Enqueue while this job is still
     // In Progress so the retry queues as Pending behind it, and read job data
@@ -318,6 +355,7 @@ async function finalizeDownloadJob({
         httpForbiddenDetected,
         botDetected,
         outOfSpaceVideoIds,
+        destinationUnavailableIds: router.destinationUnavailableIds,
       });
     } catch (err) {
       logger.error({ err, jobId }, 'Failure advisor threw; continuing without diagnoses');
@@ -356,11 +394,7 @@ async function finalizeDownloadJob({
 
     if (botDetected) {
       status = 'Error';
-      output = anonymousRetry
-        ? 'Bot detection encountered during the no-cookies fallback. The fallback also failed, so this video may be genuinely unavailable.'
-        : cookiesEnabled
-          ? 'Bot detection encountered even though cookies are configured - they are likely expired or rotated.'
-          : 'Bot detection encountered. YouTube is temporarily refusing requests from this server; this usually clears on its own, so try again later.';
+      output = botCheckSummary({ cookiesEnabled, anonymousRetry });
 
       // Same leftovers, and the same guard, as the non-zero exit branch below.
       if (stdioClosed) {
@@ -373,11 +407,7 @@ async function finalizeDownloadJob({
         endDate: Date.now(),
         output: output,
         data: dataPayload,
-        notes: anonymousRetry
-          ? 'The no-cookies fallback was also rejected by YouTube. This video may be genuinely unavailable.'
-          : cookiesEnabled
-            ? 'YouTube requires authentication and your uploaded cookies appear stale. Re-export fresh cookies from your browser and upload them in Settings -> Cookies.'
-            : 'YouTube asked this server to sign in (bot check). Without cookies this is usually temporary and the next scheduled download retries the failed videos. If it keeps happening, upload YouTube cookies in Settings -> Cookies.',
+        notes: adviceFor(KIND.BOT_CHECK, { cookiesEnabled, anonymousRetry }).message,
         error: anonymousRetry ? 'NO_COOKIES_FALLBACK_FAILED' : 'COOKIES_REQUIRED'
       });
       jobErrorCode = anonymousRetry ? 'NO_COOKIES_FALLBACK_FAILED' : 'COOKIES_REQUIRED';
@@ -503,7 +533,7 @@ async function finalizeDownloadJob({
       // Upgrade to warning shape when terminations were recorded.
       if (errorTracker.terminatedChannelIds.size > 0) {
         status = 'Complete with Warnings';
-        output = `${videoCount} videos, ${errorTracker.terminatedChannelIds.size} channel${errorTracker.terminatedChannelIds.size !== 1 ? 's' : ''} marked terminated.`;
+        output = `${videoCount} videos, ${errorTracker.terminatedChannelIds.size} channel${errorTracker.terminatedChannelIds.size !== 1 ? 's' : ''} marked terminated or deleted.`;
       } else {
         status = 'Complete';
         output = `${videoCount} videos.`;
@@ -687,7 +717,10 @@ async function finalizeDownloadJob({
     // manual/timeout terminations where the user was already acting.
     const successOutcome = (finalState === 'complete' || finalState === 'warning') && !isFinalError;
     const diagnosedFailureOutcome = diagnoses.length > 0 && finalState !== 'terminated';
-    if ((successOutcome || diagnosedFailureOutcome) && !skipJobTransition && !runActive) {
+    // Only a failure that is nothing but the block stays quiet.
+    const quietOutcome = quietBlockedFailure && !successOutcome
+      && diagnoses.every((diagnosis) => failureAdvisor.isYoutubeBlock(diagnosis.key));
+    if ((successOutcome || diagnosedFailureOutcome) && !quietOutcome && !skipJobTransition && !runActive) {
       notificationModule.sendDownloadNotification({
         finalSummary: finalPayload.finalSummary,
         videoData: videoData,

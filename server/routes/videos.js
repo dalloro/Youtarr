@@ -1,31 +1,26 @@
 const express = require('express');
-const rateLimit = require('express-rate-limit');
+const { createRateLimiter } = require('../middleware/rateLimiter');
 const { ROOT_SENTINEL, GLOBAL_DEFAULT_SENTINEL } = require('../modules/filesystem/constants');
+const { VIDEO_ID_PATTERN } = require('../modules/constants/youtube');
+const { DOWNLOAD_RESOLUTIONS } = require('../modules/constants/downloadOptions');
 const { sendRunBlocked } = require('./runNowResponse');
 
+const INVALID_RESOLUTION_ERROR = `Invalid resolution. Valid values: ${DOWNLOAD_RESOLUTIONS.join(', ')}`;
+
 // Video validation rate limiter
-const videoValidationLimiter = rateLimit({
-  windowMs: 1 * 60 * 1000, // 1 minute
+const videoValidationLimiter = createRateLimiter({
   max: 30, // 30 requests per minute
   message: 'Too many validation requests, please try again later',
-  standardHeaders: true,
-  legacyHeaders: false,
-  validate: { trustProxy: false },
 });
 
 // Bulk enrichment rate limiter
-const bulkEnrichLimiter = rateLimit({
-  windowMs: 1 * 60 * 1000, // 1 minute
+const bulkEnrichLimiter = createRateLimiter({
   max: 20, // 20 enrichment batches per minute per client
   message: 'Too many enrichment requests, please try again later',
-  standardHeaders: true,
-  legacyHeaders: false,
-  validate: { trustProxy: false },
 });
 
 // API key download rate limiter
-const apiKeyDownloadLimiter = rateLimit({
-  windowMs: 1 * 60 * 1000, // 1 minute
+const apiKeyDownloadLimiter = createRateLimiter({
   max: (req) => {
     // Only apply to API key auth, session auth is unlimited
     if (req.authType !== 'api_key') {
@@ -41,9 +36,6 @@ const apiKeyDownloadLimiter = rateLimit({
   },
   skip: (req) => req.authType !== 'api_key', // Skip rate limiting for session auth
   message: { success: false, error: 'Rate limit exceeded. Try again later.' },
-  standardHeaders: true,
-  legacyHeaders: false,
-  validate: { trustProxy: false, ip: false },
 });
 
 /**
@@ -117,7 +109,7 @@ module.exports = function createVideoRoutes({
    */
   router.post('/api/videos/local-status', verifyToken, async (req, res) => {
     const ids = req.body?.youtubeIds;
-    if (!Array.isArray(ids) || ids.length > 500 || !ids.every(id => typeof id === 'string' && /^[a-zA-Z0-9_-]{11}$/.test(id))) {
+    if (!Array.isArray(ids) || ids.length > 500 || !ids.every(id => typeof id === 'string' && VIDEO_ID_PATTERN.test(id))) {
       return res.status(400).json({ error: 'youtubeIds must contain at most 500 valid video IDs' });
     }
     try {
@@ -615,8 +607,8 @@ module.exports = function createVideoRoutes({
    *                   type: string
    *                 errorCode:
    *                   type: string
-   *                   enum: [COOKIES_REQUIRED, COOKIES_REJECTED]
-   *                   description: COOKIES_REJECTED means the video is members-only and the configured cookies could not be used to check access
+   *                   enum: [INVALID_URL, TIMEOUT, VIDEO_UNAVAILABLE, COOKIES_REQUIRED, COOKIES_REJECTED, FETCH_FAILED]
+   *                   description: Set whenever isValidUrl is false. COOKIES_REQUIRED means YouTube answered with its bot check, COOKIES_REJECTED that the video is members-only and the configured cookies could not be used to check access, FETCH_FAILED any other yt-dlp failure (the reason is in the server log).
    *       400:
    *         description: URL is required
    *       429:
@@ -770,7 +762,20 @@ module.exports = function createVideoRoutes({
    *                     duration:
    *                       type: integer
    *       400:
-   *         description: Invalid URL or parameters
+   *         description: Invalid URL or parameters, or YouTube would not return the video. For a failed YouTube lookup `errorCode` says why (COOKIES_REQUIRED is YouTube's bot check, which is often temporary).
+   *         content:
+   *           application/json:
+   *             schema:
+   *               type: object
+   *               properties:
+   *                 success:
+   *                   type: boolean
+   *                   example: false
+   *                 error:
+   *                   type: string
+   *                 errorCode:
+   *                   type: string
+   *                   enum: [INVALID_URL, TIMEOUT, VIDEO_UNAVAILABLE, COOKIES_REQUIRED, COOKIES_REJECTED, FETCH_FAILED]
    *       401:
    *         description: Invalid or missing authentication
    *       429:
@@ -829,11 +834,10 @@ module.exports = function createVideoRoutes({
     }
 
     // Validate resolution if provided
-    const validResolutions = ['360', '480', '720', '1080', '1440', '2160'];
-    if (resolution && !validResolutions.includes(resolution)) {
+    if (resolution && !DOWNLOAD_RESOLUTIONS.includes(resolution)) {
       return res.status(400).json({
         success: false,
-        error: 'Invalid resolution. Valid values: 360, 480, 720, 1080, 1440, 2160'
+        error: INVALID_RESOLUTION_ERROR
       });
     }
 
@@ -864,7 +868,8 @@ module.exports = function createVideoRoutes({
       if (!metadata.isValidUrl) {
         return res.status(400).json({
           success: false,
-          error: metadata.error || 'Could not validate video URL'
+          error: metadata.error || 'Could not validate video URL',
+          ...(metadata.errorCode ? { errorCode: metadata.errorCode } : {})
         });
       }
 
@@ -955,6 +960,9 @@ module.exports = function createVideoRoutes({
    *                     type: string
    *                     enum: ['360', '480', '720', '1080', '1440', '2160']
    *                     description: Override download resolution
+   *                   protect:
+   *                     type: boolean
+   *                     description: Protect the downloaded videos from automatic removal
    *               videoChannelMap:
    *                 type: object
    *                 additionalProperties:
@@ -984,10 +992,9 @@ module.exports = function createVideoRoutes({
     const { overrideSettings } = req.body;
     if (overrideSettings) {
       if (overrideSettings.resolution) {
-        const validResolutions = ['360', '480', '720', '1080', '1440', '2160'];
-        if (!validResolutions.includes(overrideSettings.resolution)) {
+        if (!DOWNLOAD_RESOLUTIONS.includes(overrideSettings.resolution)) {
           return res.status(400).json({
-            error: 'Invalid resolution. Valid values: 360, 480, 720, 1080, 1440, 2160'
+            error: INVALID_RESOLUTION_ERROR
           });
         }
       }
@@ -1024,6 +1031,10 @@ module.exports = function createVideoRoutes({
         });
       }
 
+      if (overrideSettings.protect !== undefined && typeof overrideSettings.protect !== 'boolean') {
+        return res.status(400).json({ error: 'protect must be a boolean' });
+      }
+
       // Validate/normalize rating override if provided
       if (overrideSettings.rating !== undefined) {
         const ratingMapper = require('../modules/ratingMapper');
@@ -1051,14 +1062,13 @@ module.exports = function createVideoRoutes({
     // shape is still validated here at the boundary.
     const { videoChannelMap } = req.body;
     if (videoChannelMap !== undefined && videoChannelMap !== null) {
-      const YOUTUBE_ID_PATTERN = /^[a-zA-Z0-9_-]{11}$/;
       const YOUTUBE_CHANNEL_ID_PATTERN = /^UC[a-zA-Z0-9_-]{22}$/;
       const isValidMap =
         typeof videoChannelMap === 'object' &&
         !Array.isArray(videoChannelMap) &&
         Object.entries(videoChannelMap).every(
           ([videoId, channelId]) =>
-            YOUTUBE_ID_PATTERN.test(videoId) &&
+            VIDEO_ID_PATTERN.test(videoId) &&
             typeof channelId === 'string' &&
             YOUTUBE_CHANNEL_ID_PATTERN.test(channelId)
         );
@@ -1162,10 +1172,9 @@ module.exports = function createVideoRoutes({
     const { overrideSettings } = req.body;
     if (overrideSettings) {
       if (overrideSettings.resolution) {
-        const validResolutions = ['360', '480', '720', '1080', '1440', '2160'];
-        if (!validResolutions.includes(overrideSettings.resolution)) {
+        if (!DOWNLOAD_RESOLUTIONS.includes(overrideSettings.resolution)) {
           return res.status(400).json({
-            error: 'Invalid resolution. Valid values: 360, 480, 720, 1080, 1440, 2160'
+            error: INVALID_RESOLUTION_ERROR
           });
         }
       }

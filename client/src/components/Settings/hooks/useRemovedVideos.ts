@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
+import { serverErrorMessage } from '../../../utils/requestError';
 
 export interface RemovedVideosLibraryCheck {
   ok: boolean;
@@ -13,6 +14,11 @@ export interface RemovedVideosSummary {
   missing: number;
   // Deleted videos removed before Youtarr recorded why (a subset of deleted).
   legacy: number;
+  // Downloaded videos whose files are on record as there.
+  present: number;
+  // Present videos the failing library check puts in doubt (what Rescan anyway
+  // could mark missing); 0 while the check passes.
+  presentCovered: number;
   libraryCheck: RemovedVideosLibraryCheck;
   // The failing library check covers missing videos: marking all of them as
   // deleted needs the user's say-so (empty folder only) and emptying them is refused.
@@ -29,8 +35,8 @@ export interface EmptyTrashOptions {
 }
 
 export interface MarkAllMissingOptions {
-  // The user emptied the downloads folder (or a subfolder) on purpose; the
-  // server honours it only while the check fails because a folder is empty.
+  // The user removed the files on purpose; the server honours it only while the
+  // check fails because a folder is empty or most videos are not found.
   ignoreLibraryCheck?: boolean;
 }
 
@@ -53,11 +59,6 @@ export interface UseRemovedVideosReturn {
 }
 
 const LOAD_ERROR = 'Failed to load the deleted and missing video counts';
-
-function serverMessage(err: unknown, fallback: string): string {
-  const message = (err as { response?: { data?: { error?: unknown } } })?.response?.data?.error;
-  return typeof message === 'string' ? message : fallback;
-}
 
 export function useRemovedVideos(token: string | null): UseRemovedVideosReturn {
   const [summary, setSummary] = useState<RemovedVideosSummary | null>(null);
@@ -93,7 +94,7 @@ export function useRemovedVideos(token: string | null): UseRemovedVideosReturn {
       const response = await request();
       return response.data;
     } catch (err: unknown) {
-      setActionError(serverMessage(err, fallback));
+      setActionError(serverErrorMessage(err, fallback));
       return null;
     } finally {
       // Also after a failure: a purge that failed partway still forgot the

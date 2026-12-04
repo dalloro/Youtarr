@@ -3,6 +3,10 @@
 jest.mock('../../../logger');
 jest.mock('../../membersAccess');
 
+jest.mock('../../cookieHealth', () => ({
+  reportDownloadRejection: jest.fn().mockResolvedValue()
+}));
+
 jest.mock('../../jobModule', () => ({
   updateJob: jest.fn().mockResolvedValue(),
   startNextJob: jest.fn(() => Promise.resolve()),
@@ -61,8 +65,12 @@ jest.mock('../tempSpaceProbe', () => ({
 }));
 
 const jobModule = require('../../jobModule');
+const cookieHealth = require('../../cookieHealth');
 const configModule = require('../../configModule');
 const failureAdvisor = require('../failureAdvisor');
+// The wording itself is tested with youtubeBlockAdvice; these tests check
+// which of its texts the finalizer stores.
+const { KIND, adviceFor, botCheckSummary } = require('../../youtubeBlockAdvice');
 const MessageEmitter = require('../../messageEmitter');
 const notificationModule = require('../../notificationModule');
 const downloadRunTracker = require('../downloadRunTracker');
@@ -209,6 +217,96 @@ describe('downloadJobFinalizer', () => {
       expect(jobModule.updateJob.mock.calls[0][1].status).toBe('Complete');
     });
 
+    describe('cookies YouTube rejected', () => {
+      const REJECTED_WARNING = 'WARNING: [youtube] The provided YouTube account cookies are no longer valid. '
+        + 'They have likely been rotated in the browser as a security measure.';
+
+      // The cookie file the run was started with, which may have been replaced since.
+      const STARTED_WITH = 'c'.repeat(64);
+
+      it('reports a run that passed the cookies and saw yt-dlp\'s warning, naming the cookies it started with', async () => {
+        await finalizeDownloadJob(makeContext({
+          cookiesEnabled: true,
+          cookieKey: STARTED_WITH,
+          router: makeRouter({ stderrBuffer: REJECTED_WARNING }),
+        }));
+
+        expect(cookieHealth.reportDownloadRejection.mock.calls).toEqual([[STARTED_WITH]]);
+      });
+
+      it('tells the members-only record which cookies the run started with', async () => {
+        const membersAccess = require('../../membersAccess');
+
+        await finalizeDownloadJob(makeContext({ cookiesEnabled: true, cookieKey: STARTED_WITH }));
+
+        expect(membersAccess.recordDownloadOutcome).toHaveBeenCalledWith(
+          expect.objectContaining({ cookieKey: STARTED_WITH })
+        );
+      });
+
+      it('reports nothing for a file error whose video title mentions rotated cookies', async () => {
+        await finalizeDownloadJob(makeContext({
+          cookiesEnabled: true,
+          cookieKey: STARTED_WITH,
+          router: makeRouter({
+            stderrBuffer: 'ERROR: Unable to rename file: [Errno 2] No such file or directory: '
+              + '\'/tmp/Baker - My cookies got rotated [abc123def45].f137.mp4.part\'',
+          }),
+        }));
+
+        expect(cookieHealth.reportDownloadRejection).not.toHaveBeenCalled();
+      });
+
+      it('reports nothing for a run without the warning', async () => {
+        await finalizeDownloadJob(makeContext({
+          cookiesEnabled: true,
+          router: makeRouter({ stderrBuffer: 'ERROR: Join this channel' }),
+        }));
+
+        expect(cookieHealth.reportDownloadRejection).not.toHaveBeenCalled();
+      });
+
+      it('reports nothing for an anonymous retry', async () => {
+        await finalizeDownloadJob(makeContext({
+          cookiesEnabled: true,
+          anonymousRetry: true,
+          router: makeRouter({ stderrBuffer: REJECTED_WARNING }),
+        }));
+
+        expect(cookieHealth.reportDownloadRejection).not.toHaveBeenCalled();
+      });
+
+      it('reports nothing when the cookies were dropped before yt-dlp started', async () => {
+        await finalizeDownloadJob(makeContext({
+          cookiesEnabled: true,
+          cookiesPassed: false,
+          router: makeRouter({ stderrBuffer: REJECTED_WARNING }),
+        }));
+
+        expect(cookieHealth.reportDownloadRejection).not.toHaveBeenCalled();
+      });
+
+      it('leaves a run that also hit a bot check to the scheduled check', async () => {
+        await finalizeDownloadJob(makeContext({
+          cookiesEnabled: true,
+          router: makeRouter({ stderrBuffer: REJECTED_WARNING, botDetected: true }),
+        }));
+
+        expect(cookieHealth.reportDownloadRejection).not.toHaveBeenCalled();
+      });
+
+      it('does not turn the job into an error when the report fails', async () => {
+        cookieHealth.reportDownloadRejection.mockRejectedValueOnce(new Error('unexpected'));
+
+        await finalizeDownloadJob(makeContext({
+          cookiesEnabled: true,
+          router: makeRouter({ stderrBuffer: REJECTED_WARNING }),
+        }));
+
+        expect(jobModule.updateJob.mock.calls[0][1].status).toBe('Complete with Warnings');
+      });
+    });
+
     it('excludes the run\'s archive skips from the downloaded videos', async () => {
       const archiveSkippedIds = new Set(['skip1234567']);
 
@@ -217,6 +315,35 @@ describe('downloadJobFinalizer', () => {
       expect(downloadResultProcessor.partitionDownloadResults).toHaveBeenCalledWith(
         expect.anything(), expect.anything(), expect.anything(), archiveSkippedIds
       );
+    });
+
+    it('saves the downloaded videos as protected when the download was started with protection', async () => {
+      jobModule.getJob.mockReturnValue({ data: {} });
+      downloadResultProcessor.partitionDownloadResults.mockReturnValue({
+        successfulVideos: [{ youtubeId: 'abc123def45', fileSize: '1000' }],
+        failedVideosList: []
+      });
+
+      await finalizeDownloadJob(makeContext({ protectVideos: true }));
+
+      expect(jobModule.saveJobOnly).toHaveBeenCalledWith(mockJobId, expect.objectContaining({
+        data: expect.objectContaining({
+          videos: [{ youtubeId: 'abc123def45', fileSize: '1000', protected: true }]
+        })
+      }));
+    });
+
+    it('never writes a protection value for a download started without protection', async () => {
+      jobModule.getJob.mockReturnValue({ data: {} });
+      downloadResultProcessor.partitionDownloadResults.mockReturnValue({
+        successfulVideos: [{ youtubeId: 'abc123def45', fileSize: '1000' }],
+        failedVideosList: []
+      });
+
+      await finalizeDownloadJob(makeContext());
+
+      const savedVideos = jobModule.saveJobOnly.mock.calls[0][1].data.videos;
+      expect(savedVideos).toEqual([{ youtubeId: 'abc123def45', fileSize: '1000' }]);
     });
 
     it('marks the job Error with COOKIES_REQUIRED when bot detection was seen', async () => {
@@ -229,6 +356,17 @@ describe('downloadJobFinalizer', () => {
       }));
     });
 
+    it('records a cookieless bot check with the summary and diagnosis for a run without cookies', async () => {
+      await finalizeDownloadJob(makeContext({ code: 1, router: makeRouter({ botDetected: true }) }));
+
+      const [, fields] = jobModule.updateJob.mock.calls.find(
+        ([id, update]) => id === mockJobId && update.error === 'COOKIES_REQUIRED'
+      );
+      // Run summaries quote the output, so it says what stopped the job and no more.
+      expect(fields.output).toBe(botCheckSummary({ cookiesEnabled: false }));
+      expect(fields.notes).toBe(adviceFor(KIND.BOT_CHECK, { cookiesEnabled: false }).message);
+    });
+
     it('uses stale-cookie messaging for bot detection when cookies are enabled', async () => {
       configModule.getCookiesPath.mockReturnValue('/app/config/cookies.user.txt');
 
@@ -237,8 +375,8 @@ describe('downloadJobFinalizer', () => {
       expect(jobModule.updateJob).toHaveBeenCalledWith(mockJobId, expect.objectContaining({
         status: 'Error',
         error: 'COOKIES_REQUIRED',
-        output: expect.stringMatching(/expired or rotated/i),
-        notes: expect.stringMatching(/re-export fresh cookies/i)
+        output: botCheckSummary({ cookiesEnabled: true }),
+        notes: adviceFor(KIND.BOT_CHECK, { cookiesEnabled: true }).message
       }));
 
       // The broadcast final presentation must match the persisted advice.
@@ -962,6 +1100,46 @@ describe('downloadJobFinalizer', () => {
         );
       });
 
+      describe('a quiet repeat try of a blocked Sonarr/Radarr grab', () => {
+        beforeEach(() => {
+          jobModule.getJob.mockReturnValue({ data: { quietBlockedFailure: true } });
+        });
+
+        it('does not notify when the block is the only failure', async () => {
+          primeFailure(make403Failure());
+
+          await finalizeDownloadJob(makeContext({ code: 1 }));
+
+          expect(emittedFinalSummary().diagnoses).toEqual([expect.objectContaining({ key: 'http-403-cookies-disabled' })]);
+          expect(notificationModule.sendDownloadNotification).not.toHaveBeenCalled();
+        });
+
+        it('reads the flag from a queued job, whose data is nested', async () => {
+          jobModule.getJob.mockReturnValue({ data: { data: { quietBlockedFailure: true } } });
+          primeFailure(make403Failure());
+
+          await finalizeDownloadJob(makeContext({ code: 1 }));
+
+          expect(notificationModule.sendDownloadNotification).not.toHaveBeenCalled();
+        });
+
+        it('still notifies for a failure that is not a block', async () => {
+          const failure = make403Failure({ youtubeId: 'bigvideo001', error: 'Conversion failed!' });
+          primeFailure(failure);
+          tempSpaceProbe.findOutOfSpaceFailures.mockResolvedValue(new Set(['bigvideo001']));
+
+          await finalizeDownloadJob(makeContext({ code: 1 }));
+
+          expect(notificationModule.sendDownloadNotification).toHaveBeenCalled();
+        });
+
+        it('still notifies when the download succeeded', async () => {
+          await finalizeDownloadJob(makeContext());
+
+          expect(notificationModule.sendDownloadNotification).toHaveBeenCalled();
+        });
+      });
+
       it('does not notify for an undiagnosed failure-only job', async () => {
         primeFailure(make403Failure({ error: 'Postprocessing failed with exit code 1' }));
 
@@ -1017,6 +1195,18 @@ describe('downloadJobFinalizer', () => {
           const [videoCleanedAt] = downloadCleanup.cleanupInProgressVideos.mock.invocationCallOrder;
           expect(measuredAt).toBeLessThan(Math.min(partialCleanedAt, videoCleanedAt));
         });
+      });
+
+      it('diagnoses a video the post-processor refused to move into a folder that looks unmounted', async () => {
+        const failure = make403Failure({ youtubeId: 'blockedvid1', error: 'Command returned error code 1' });
+        primeFailure(failure);
+
+        await finalizeDownloadJob(makeContext({
+          code: 1,
+          router: makeRouter({ destinationUnavailableIds: new Set(['blockedvid1']) }),
+        }));
+
+        expect(failure.diagnosisKey).toBe('destination-unavailable');
       });
 
       it('finalizes normally when the advisor throws', async () => {
@@ -1192,6 +1382,28 @@ describe('downloadJobFinalizer', () => {
       ].join('\n');
 
       expect(stderrHasOnlyBenignWarnings(stderr)).toBe(true);
+    });
+
+    it('treats the SponsorBlock duration mismatch warning as benign', () => {
+      const stderr = 'WARNING: Some SponsorBlock segments are from a video of different duration, maybe from an old version of this video\n';
+
+      expect(stderrHasOnlyBenignWarnings(stderr)).toBe(true);
+    });
+
+    it('treats the throttle re-extraction warning as benign', () => {
+      const stderr = '\nWARNING: The download speed is below throttle limit; Re-extracting data\n';
+
+      expect(stderrHasOnlyBenignWarnings(stderr)).toBe(true);
+    });
+
+    it('still flags a failed subtitle download', () => {
+      const stderr = [
+        'WARNING: --paths is ignored since an absolute path is given in output template',
+        'WARNING: Unable to download video subtitles for \'en\': HTTP Error 429: Too Many Requests',
+        'WARNING: Skipping embedding en subtitle because the file is missing'
+      ].join('\n');
+
+      expect(stderrHasOnlyBenignWarnings(stderr)).toBe(false);
     });
   });
 });

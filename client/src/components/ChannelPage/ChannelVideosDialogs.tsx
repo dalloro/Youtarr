@@ -1,15 +1,7 @@
 import React from 'react';
-import {
-  Dialog,
-  DialogTitle,
-  DialogContent,
-  DialogContentText,
-  DialogActions,
-  Button,
-  Snackbar,
-  Alert,
-} from '../ui';
+import { DialogContentText, Snackbar, Alert } from '../ui';
 import DownloadSettingsDialog from '../DownloadManager/ManualDownload/DownloadSettingsDialog';
+import ConfirmDialog from '../shared/ConfirmDialog';
 import DeleteVideosDialog from '../shared/DeleteVideosDialog';
 import { DownloadSettings } from '../DownloadManager/ManualDownload/types';
 import { TabDownloadStats } from '../../types/Channel';
@@ -51,6 +43,7 @@ export interface ChannelVideosDialogsProps {
   defaultResolutionSource: 'channel' | 'global';
   defaultAudioFormat?: string | null;
   defaultAudioFormatSource?: 'channel' | 'global';
+  defaultProtect?: boolean;
   selectedTab: string;
   tabLabel: string;
   // Channel page stats for the selected tab; without a YouTube total the
@@ -84,6 +77,7 @@ function ChannelVideosDialogs({
   defaultResolutionSource,
   defaultAudioFormat,
   defaultAudioFormatSource,
+  defaultProtect,
   selectedTab,
   tabLabel,
   tabStats,
@@ -111,34 +105,23 @@ function ChannelVideosDialogs({
         defaultResolutionSource={defaultResolutionSource}
         defaultAudioFormat={defaultAudioFormat}
         defaultAudioFormatSource={defaultAudioFormatSource}
+        defaultProtect={defaultProtect}
         mode="manual"
         token={token}
       />
 
       {/* Load More Confirmation Dialog */}
-      <Dialog
+      <ConfirmDialog
         open={refreshConfirmOpen}
-        onClose={onRefreshCancel}
-        aria-labelledby="refresh-dialog-title"
-        aria-describedby="refresh-dialog-description"
+        title={`Load More ${tabLabel}`}
+        confirmLabel="Continue"
+        onCancel={onRefreshCancel}
+        onConfirm={onRefreshConfirm}
       >
-        <DialogTitle id="refresh-dialog-title">
-          Load More {tabLabel}
-        </DialogTitle>
-        <DialogContent>
-          <DialogContentText id="refresh-dialog-description">
-            {describeLoadMore(tabStats, tabLabel)} <i>This can take quite some time to complete, depending on the size of the channel and your internet connection!</i>
-          </DialogContentText>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={onRefreshCancel} color="primary">
-            Cancel
-          </Button>
-          <Button onClick={onRefreshConfirm} color="primary" variant="contained">
-            Continue
-          </Button>
-        </DialogActions>
-      </Dialog>
+        <DialogContentText>
+          {describeLoadMore(tabStats, tabLabel)} <i>This can take quite some time to complete, depending on the size of the channel and your internet connection!</i>
+        </DialogContentText>
+      </ConfirmDialog>
 
       {/* Delete Confirmation Dialog */}
       <DeleteVideosDialog

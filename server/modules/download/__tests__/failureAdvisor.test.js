@@ -1,6 +1,9 @@
 /* eslint-env jest */
 
-const { adviseFailures, mergeDiagnoses } = require('../failureAdvisor');
+const { adviseFailures, mergeDiagnoses, isYoutubeBlock } = require('../failureAdvisor');
+// The wording itself is tested with youtubeBlockAdvice; these tests check
+// that each failure gets the advice for its kind and cookie state.
+const { KIND, adviceFor } = require('../../youtubeBlockAdvice');
 
 const failedVideo = (overrides = {}) => ({
   youtubeId: 'abc123def45',
@@ -31,6 +34,7 @@ describe('failureAdvisor', () => {
       expect(diagnoses[0].count).toBe(1);
       expect(diagnoses[0].message).toMatch(/re-export fresh cookies/i);
       expect(diagnoses[0].message).toMatch(/disable cookies/i);
+      expect(diagnoses[0].message).toBe(adviceFor(KIND.HTTP_403, { cookiesEnabled: true }).message);
     });
 
     it('diagnoses a 403 failure without cookies as possibly fixable by cookies', () => {
@@ -38,7 +42,7 @@ describe('failureAdvisor', () => {
       const diagnoses = adviseFailures(videos, context({ cookiesEnabled: false }));
 
       expect(videos[0].diagnosisKey).toBe('http-403-cookies-disabled');
-      expect(diagnoses[0].message).toMatch(/uploading YouTube cookies/i);
+      expect(diagnoses[0].message).toBe(adviceFor(KIND.HTTP_403, { cookiesEnabled: false }).message);
     });
 
     it('diagnoses a 403 during the no-cookies fallback without recommending cookies', () => {
@@ -76,6 +80,7 @@ describe('failureAdvisor', () => {
 
       expect(videos[0].diagnosisKey).toBe('bot-check-cookies-enabled');
       expect(diagnoses[0].message).toMatch(/expired or rotated/i);
+      expect(diagnoses[0].message).toBe(adviceFor(KIND.BOT_CHECK, { cookiesEnabled: true }).message);
     });
 
     it('diagnoses the bot-check error without cookies as needing cookies', () => {
@@ -83,7 +88,7 @@ describe('failureAdvisor', () => {
       const diagnoses = adviseFailures(videos, context({ cookiesEnabled: false }));
 
       expect(videos[0].diagnosisKey).toBe('bot-check-cookies-disabled');
-      expect(diagnoses[0].message).toMatch(/upload youtube cookies/i);
+      expect(diagnoses[0].message).toBe(adviceFor(KIND.BOT_CHECK, { cookiesEnabled: false }).message);
     });
 
     it('diagnoses a bot check during the no-cookies fallback without recommending cookies', () => {
@@ -163,6 +168,35 @@ describe('failureAdvisor', () => {
     });
   });
 
+  describe('destination-unavailable advice', () => {
+    const moveRefused = () => failedVideo({ error: 'Command returned error code 1' });
+
+    it('diagnoses a video the post-processor refused to move into a folder that looks unmounted', () => {
+      const videos = [moveRefused()];
+      const diagnoses = adviseFailures(videos, context({ destinationUnavailableIds: new Set(['abc123def45']) }));
+
+      expect(videos[0].diagnosisKey).toBe('destination-unavailable');
+      expect(diagnoses).toEqual([expect.objectContaining({ key: 'destination-unavailable', count: 1 })]);
+      expect(diagnoses[0].message).toMatch(/not mounted/i);
+      expect(diagnoses[0].message).toMatch(/server log names the folder/i);
+    });
+
+    it('points to "Rescan anyway", since a plain rescan holds back the videos of a folder that looks unmounted', () => {
+      const [diagnosis] = adviseFailures([moveRefused()], context({ destinationUnavailableIds: new Set(['abc123def45']) }));
+
+      expect(diagnosis.message).toMatch(/check that the drive or network share is mounted/i);
+      expect(diagnosis.message).toMatch(/"Rescan anyway"/);
+    });
+
+    it('leaves another failed post-processing step undiagnosed', () => {
+      const videos = [moveRefused()];
+      const diagnoses = adviseFailures(videos, context({ destinationUnavailableIds: new Set(['othervideo1']) }));
+
+      expect(videos[0].diagnosisKey).toBeUndefined();
+      expect(diagnoses).toEqual([]);
+    });
+  });
+
   describe('aggregation', () => {
     it('dedupes repeated diagnoses into one entry with a count', () => {
       const videos = [failedVideo(), failedVideo({ youtubeId: 'second00000' }), failedVideo({ youtubeId: 'third000000' })];
@@ -218,6 +252,26 @@ describe('failureAdvisor', () => {
       expect(mergeDiagnoses([diagnosis()], undefined)).toHaveLength(1);
       expect(mergeDiagnoses(null, null)).toEqual([]);
       expect(mergeDiagnoses([null], [diagnosis()])).toHaveLength(1);
+    });
+  });
+
+  describe('isYoutubeBlock', () => {
+    it.each([
+      'http-403-cookies-enabled',
+      'http-403-cookies-disabled',
+      'bot-check-cookies-enabled',
+      'bot-check-cookies-disabled',
+    ])('counts %s as a block', (key) => {
+      expect(isYoutubeBlock(key)).toBe(true);
+    });
+
+    it.each([
+      'http-403-anonymous-retry',
+      'bot-check-anonymous-retry',
+      'temp-out-of-space',
+      undefined,
+    ])('does not count %s as a block', (key) => {
+      expect(isYoutubeBlock(key)).toBe(false);
     });
   });
 

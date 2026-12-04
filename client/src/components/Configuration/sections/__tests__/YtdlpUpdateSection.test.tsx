@@ -28,6 +28,7 @@ const createPlatformManagedState = (
   authEnabled: false,
   useTmpForDownloads: false,
   ytdlpUpdates: false,
+  externalApiEnabled: false,
   ...overrides,
 });
 
@@ -47,7 +48,6 @@ const createProps = (
   deploymentEnvironment: createDeploymentEnvironment(),
   isPlatformManaged: createPlatformManagedState(),
   onConfigChange: jest.fn(),
-  onMobileTooltipClick: jest.fn(),
   ytDlpVersionInfo: versionInfo,
   ytDlpUpdateStatus: 'idle',
   onYtDlpUpdate: jest.fn(),

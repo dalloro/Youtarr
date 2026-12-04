@@ -5,6 +5,7 @@ const ratingMapper = require('../ratingMapper');
 const { PUBLISHED_AT_SOURCE } = require('../constants/publishedAtSource');
 const episodeInfo = require('../tvShows/episodeInfo');
 const titleShowQueries = require('../tvShows/titleShowQueries');
+const { buildVideoThumbnailUrl } = require('../constants/youtube');
 const { REMOVAL_STATES, removalState } = require('../videoRemovalState');
 
 class ChannelVideoQuery {
@@ -164,7 +165,7 @@ class ChannelVideoQuery {
 
       // Replace thumbnail with template format (unless video is removed from YouTube)
       if (!plainVideoObject.youtube_removed) {
-        plainVideoObject.thumbnail = `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+        plainVideoObject.thumbnail = buildVideoThumbnailUrl(videoId);
       }
 
       return plainVideoObject;

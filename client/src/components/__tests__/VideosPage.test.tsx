@@ -18,10 +18,7 @@ jest.mock('react-swipeable', () => ({
 }));
 
 jest.mock('../../utils', () => ({
-  formatDuration: (duration: number | null) => {
-    if (!duration) return 'Unknown';
-    return `${Math.floor(duration / 60)}m`;
-  },
+  formatDuration: jest.requireActual('../../utils').formatDuration,
   formatYTDate: (date: string | null) => {
     if (!date) return 'Unknown';
     return '1/15/2024';
@@ -65,9 +62,10 @@ jest.mock('../DownloadManager/ManualDownload/DownloadSettingsDialog', () => ({
       React.createElement('div', { 'data-testid': 'download-missing-count' }, String(props.missingVideoCount ?? 0)),
       React.createElement('div', { 'data-testid': 'download-replace-count' }, String(props.replaceVideoCount ?? 0)),
       React.createElement('div', { 'data-testid': 'download-unavailable-count' }, String(props.unavailableVideoCount ?? 0)),
+      React.createElement('div', { 'data-testid': 'download-default-protect' }, String(props.defaultProtect ?? false)),
       React.createElement(
         'button',
-        { 'data-testid': 'download-dialog-confirm', onClick: () => props.onConfirm({ allowRedownload: true }) },
+        { 'data-testid': 'download-dialog-confirm', onClick: () => props.onConfirm({ allowRedownload: true, protect: true }) },
         'Start Download'
       ),
       React.createElement(
@@ -441,7 +439,7 @@ describe('VideosPage Component', () => {
       error: null
     });
 
-    mockTriggerDownloads.mockResolvedValue(true);
+    mockTriggerDownloads.mockResolvedValue({ ok: true });
   });
 
   // Helper: force a particular view mode before rendering.
@@ -594,6 +592,22 @@ describe('VideosPage Component', () => {
       expect(mockNavigate).toHaveBeenCalledWith('/settings/maintenance');
     });
 
+    test('links the warning to Maintenance when most videos are not where they were saved', async () => {
+      axios.get.mockResolvedValueOnce({
+        data: {
+          ...mockPaginatedResponse(mockVideos),
+          libraryWarning: {
+            reason: 'not-found', path: '/data/youtube', message: 'Most downloaded videos are not where Youtarr saved them.', heldBack: 2,
+          },
+        },
+      });
+
+      render(<VideosPage token={mockToken} />);
+
+      expect(await screen.findByText(/volume mapping points at your library/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Maintenance' })).toBeInTheDocument();
+    });
+
     test('fetches and displays videos when token is provided', async () => {
       axios.get.mockResolvedValueOnce({ data: mockPaginatedResponse(mockVideos) });
 
@@ -628,7 +642,7 @@ describe('VideosPage Component', () => {
         expect(screen.getByText('How to Code')).toBeInTheDocument();
       });
 
-      await user.click(screen.getByAltText('thumbnail'));
+      await user.click(screen.getByAltText('How to Code'));
 
       expect(screen.getByTestId('video-modal')).toHaveAttribute('data-video-title', 'How to Code');
     });
@@ -986,7 +1000,7 @@ describe('VideosPage Component', () => {
         expect(screen.getByText('How to Code')).toBeInTheDocument();
       });
 
-      const image = screen.getByAltText('thumbnail') as HTMLImageElement;
+      const image = screen.getByAltText('How to Code') as HTMLImageElement;
 
       fireEvent.error(image);
 
@@ -1004,8 +1018,8 @@ describe('VideosPage Component', () => {
         expect(screen.getByText('How to Code')).toBeInTheDocument();
       });
 
-      // Grid card renders the formatted duration (mocked as "10m") in the metadata row.
-      expect(screen.getByText(/10m/)).toBeInTheDocument();
+      // Grid card renders the 600-second duration in the metadata row.
+      expect(screen.getByText('10m')).toBeInTheDocument();
     });
 
     test('displays "Unknown" for missing duration', async () => {
@@ -1678,6 +1692,50 @@ describe('VideosPage Component', () => {
         }
       });
 
+      test('stops at a failed infinite-scroll page and retries that page', async () => {
+        const { useConfig } = require('../../hooks/useConfig');
+        const originalObserver = window.IntersectionObserver;
+        const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+        // Reports the sentinel in range to the observer watching it, if any.
+        let intersect = () => {};
+        window.IntersectionObserver = jest.fn().mockImplementation((callback: IntersectionObserverCallback) => {
+          const observer = {
+            observe: jest.fn(() => {
+              intersect = () => callback([{ isIntersecting: true } as IntersectionObserverEntry], observer);
+            }),
+            disconnect: jest.fn(() => { intersect = () => {}; }),
+            unobserve: jest.fn(), takeRecords: () => [], root: null, rootMargin: '', thresholds: [0],
+          };
+          return observer;
+        });
+        useConfig.mockReturnValue({ config: { channelVideosHotLoad: true } });
+        useTableView();
+        const user = setupUser();
+        axios.get
+          .mockResolvedValueOnce({ data: { ...mockPaginatedResponse([mockVideos[0]]), total: 3, totalPages: 3 } })
+          .mockRejectedValueOnce(new Error('Network Error'))
+          .mockResolvedValueOnce({ data: { ...mockPaginatedResponse([mockVideos[1]]), page: 2, total: 3, totalPages: 3 } });
+
+        const { unmount } = render(<VideosPage token={mockToken} />);
+        try {
+          await screen.findByText('How to Code');
+          act(() => intersect());
+          const retry = await screen.findByRole('button', { name: 'Retry' });
+          act(() => intersect());
+          expect(axios.get).toHaveBeenCalledTimes(2);
+
+          await user.click(retry);
+
+          await screen.findByText('Game Review');
+          expect(axios.get.mock.calls[2][0]).toContain('page=2');
+        } finally {
+          unmount();
+          window.IntersectionObserver = originalObserver;
+          consoleErrorSpy.mockRestore();
+          useConfig.mockReturnValue({ config: { channelVideosHotLoad: false } });
+        }
+      });
+
       test('stays on the current page after deleting in classic pagination', async () => {
         const user = setupUser();
         useTableView();
@@ -2238,6 +2296,22 @@ describe('VideosPage Component', () => {
       expect(screen.getByTestId('download-unavailable-count')).toHaveTextContent('1');
     });
 
+    test('opens the dialog with protection on when protecting manual downloads is the default', async () => {
+      const { useConfig } = require('../../hooks/useConfig');
+      useConfig.mockReturnValue({ config: { channelVideosHotLoad: false, protectManualDownloads: true } });
+      try {
+        const user = setupUser();
+        await renderWithDownloadVideos();
+
+        await selectByName(user, 'Missing Video');
+        await user.click(screen.getByRole('button', { name: 'Download' }));
+
+        expect(screen.getByTestId('download-default-protect')).toHaveTextContent('true');
+      } finally {
+        useConfig.mockReturnValue({ config: { channelVideosHotLoad: false } });
+      }
+    });
+
     test('confirming posts eligible urls with videoChannelMap, clears selection and navigates', async () => {
       const user = setupUser();
       await renderWithDownloadVideos();
@@ -2262,6 +2336,7 @@ describe('VideosPage Component', () => {
             audioFormat: undefined,
             rating: undefined,
             skipVideoFolder: undefined,
+            protect: true,
           },
           videoChannelMap: {
             missing0001: CHANNEL_ID,
@@ -2341,7 +2416,7 @@ describe('VideosPage Component', () => {
 
     test('shows an error and keeps selection when the trigger fails', async () => {
       const user = setupUser();
-      mockTriggerDownloads.mockResolvedValue(false);
+      mockTriggerDownloads.mockResolvedValue({ ok: false, message: 'Downloads are paused' });
       await renderWithDownloadVideos();
 
       await selectByName(user, 'Missing Video');
@@ -2349,9 +2424,7 @@ describe('VideosPage Component', () => {
       await user.click(screen.getByTestId('download-dialog-confirm'));
 
       await waitFor(() => {
-        expect(
-          screen.getByText('Failed to queue selected videos for download. Please try again.')
-        ).toBeInTheDocument();
+        expect(screen.getByText('Downloads are paused')).toBeInTheDocument();
       });
       expect(mockNavigate).not.toHaveBeenCalled();
       expect(screen.getByText(/1 video selected/)).toBeInTheDocument();

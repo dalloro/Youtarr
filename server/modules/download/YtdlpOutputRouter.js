@@ -8,8 +8,10 @@ const logger = require('../../logger');
 const MessageEmitter = require('../messageEmitter');
 const filesystem = require('../filesystem');
 const { JobVideoDownload } = require('../../models');
-const { VIDEO_PERSISTED_MARKER } = require('../constants/outputMarkers');
+const { VIDEO_PERSISTED_MARKER, DESTINATION_UNAVAILABLE_MARKER } = require('../constants/outputMarkers');
 const { containsHttp403, isSabrRestriction } = require('./ytdlpStderrSignals');
+const { isBotCheck } = require('../ytdlpBotCheck');
+const { botCheckText, http403Hint } = require('../youtubeBlockAdvice');
 
 const PROGRESS_THROTTLE_MS = 250;
 // yt-dlp prints "<id>: has already been recorded in the archive" when it skips
@@ -51,11 +53,15 @@ class YtdlpOutputRouter {
     // as downloaded.
     this.archiveSkippedIds = new Set();
     this.filterSkippedCount = 0;
+    // Videos the post-processor refused to move because their destination
+    // folder looks unmounted; the finalizer turns these into a diagnosis.
+    this.destinationUnavailableIds = new Set();
     this.downloadedIds = new Set();
     this.stderrBuffer = '';
     // Partial stderr line waiting on its newline, so a split line never
     // matches against half of itself.
     this.stderrLineRemainder = '';
+    this.stdoutLineRemainder = '';
     // After dispose() (only possible when the executor stopped waiting for
     // stdio to close) output is logged but not classified or broadcast.
     this.disposed = false;
@@ -102,9 +108,11 @@ class YtdlpOutputRouter {
       logger.debug({ source: 'yt-dlp', afterDispose: true }, chunk.toString());
       return;
     }
-    chunk
-      .toString()
-      .split('\n')
+    // Complete lines only, like stderr: a chunk can end mid-line, and half a
+    // line reads as something else (a title cut just before "ERROR:").
+    const lines = (this.stdoutLineRemainder + chunk.toString()).split('\n');
+    this.stdoutLineRemainder = lines.pop();
+    lines
       .map((line) => line.trim())
       .filter(Boolean)
       .forEach((line) => {
@@ -119,6 +127,11 @@ class YtdlpOutputRouter {
           const youtubeId = line.slice(VIDEO_PERSISTED_MARKER.length).trim();
           MessageEmitter.emitMessage('broadcast', null, 'download', 'videosUpdated', { youtubeId });
           videoActivity.finish(this.jobId, youtubeId);
+          return;
+        }
+
+        if (line.startsWith(DESTINATION_UNAVAILABLE_MARKER)) {
+          this.destinationUnavailableIds.add(line.slice(DESTINATION_UNAVAILABLE_MARKER.length).trim());
           return;
         }
 
@@ -195,9 +208,11 @@ class YtdlpOutputRouter {
         }
 
         // Suppress the line when errorTracker.handleErrorLine consumed it
-        // (expected skip or termination).
+        // (expected skip or termination). Only at the start of the line:
+        // archive and filter skips print the video's title, which can
+        // contain "ERROR:".
         let suppressErrorLine = false;
-        if (line.includes('ERROR:')) {
+        if (line.startsWith('ERROR:')) {
           suppressErrorLine = this.errorTracker.handleErrorLine(line, 'stdout');
         }
 
@@ -232,6 +247,14 @@ class YtdlpOutputRouter {
           this.emitCookiesSuggestion();
         }
       });
+  }
+
+  // Process whatever is still buffered without a newline.
+  flushStdout() {
+    if (this.stdoutLineRemainder.trim()) {
+      this.handleStdoutChunk('\n');
+    }
+    this.stdoutLineRemainder = '';
   }
 
   handleStderrChunk(data) {
@@ -280,14 +303,12 @@ class YtdlpOutputRouter {
       this.errorTracker.handleWarningLine(line, 'stderr');
     }
 
-    // Check for bot detection message (handle different quote types and patterns)
-    if (line.includes('Sign in to confirm') && line.includes('not a bot')) {
+    if (isBotCheck(line)) {
       this.botDetected = true;
-      const botMessage = this.anonymousRetry
-        ? 'Bot detection encountered during the no-cookies fallback. The fallback also failed, so this video may be genuinely unavailable.'
-        : this.cookiesEnabled
-          ? 'Bot detection encountered even though cookies are configured - they are likely expired or rotated. Re-export fresh cookies from your browser and upload them again.'
-          : 'Bot detection encountered. YouTube is temporarily refusing requests from this server; this usually clears on its own, so try again later. If it keeps happening, upload YouTube cookies in Settings -> Cookies.';
+      const botMessage = botCheckText({
+        cookiesEnabled: this.cookiesEnabled,
+        anonymousRetry: this.anonymousRetry,
+      });
       MessageEmitter.emitMessage(
         'broadcast',
         null,
@@ -307,11 +328,10 @@ class YtdlpOutputRouter {
       return;
     }
     this.cookiesSuggestionEmitted = true;
-    const message = this.anonymousRetry
-      ? 'HTTP 403 detected during the no-cookies fallback. If this retry fails, the video may be genuinely unavailable.'
-      : this.cookiesEnabled
-        ? 'HTTP 403 detected while using your uploaded cookies. If the download fails, try re-exporting fresh cookies from your browser, or disable cookies in Settings -> Cookies.'
-        : 'HTTP 403 detected: YouTube may be blocking requests. If download fails, try setting cookies in Configuration.';
+    const message = http403Hint({
+      cookiesEnabled: this.cookiesEnabled,
+      anonymousRetry: this.anonymousRetry,
+    });
     // Don't set monitor.hasError here - let the final exit code determine success/failure
     // 403s on HLS fragments are often recoverable and don't indicate actual failure
     MessageEmitter.emitMessage(
@@ -490,7 +510,8 @@ class YtdlpOutputRouter {
 
   // Flush any pending throttled message before the final status broadcast.
   dispose() {
-    // Flush first so the remainder still gets classified.
+    // Flush first so the remainders still get processed.
+    this.flushStdout();
     this.flushStderr();
     this.disposed = true;
     this.stopHeartbeat();

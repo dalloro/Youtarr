@@ -163,12 +163,13 @@ jest.mock('../../DeleteVideosDialog', () => ({
 
 jest.mock('../../../DownloadManager/ManualDownload/DownloadSettingsDialog', () => ({
   __esModule: true,
-  default: function MockDownloadDialog(props: { open: boolean; onConfirm: (settings: null) => void; onClose: () => void; missingVideoCount?: number }) {
+  default: function MockDownloadDialog(props: { open: boolean; onConfirm: (settings: { protect: boolean } | null) => void; onClose: () => void; missingVideoCount?: number }) {
     const React = require('react');
     if (!props.open) return null;
     return React.createElement('div', { 'data-testid': 'download-dialog' },
       React.createElement('div', { 'data-testid': 'download-dialog-missing-count' }, String(props.missingVideoCount)),
       React.createElement('button', { 'data-testid': 'confirm-download', onClick: () => props.onConfirm(null) }, 'Confirm Download'),
+      React.createElement('button', { 'data-testid': 'confirm-protected-download', onClick: () => props.onConfirm({ protect: true }) }, 'Confirm Protected Download'),
     );
   },
 }));
@@ -264,7 +265,7 @@ describe('VideoModal', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     protectionReturn.error = null;
-    mockTriggerDownloads.mockResolvedValue(true);
+    mockTriggerDownloads.mockResolvedValue({ ok: true });
     // Reset shared metadata mock so tests don't bleed
     videoMetadataReturn.metadata = null;
     videoMetadataReturn.loading = false;
@@ -588,6 +589,17 @@ describe('VideoModal', () => {
     expect(screen.getByTestId('download-dialog-missing-count')).toHaveTextContent('0');
   });
 
+  test('sends the protect choice from the download dialog', async () => {
+    renderModal({ video: neverDownloadedVideo });
+
+    fireEvent.click(screen.getByRole('button', { name: /download video/i }));
+    fireEvent.click(screen.getByTestId('confirm-protected-download'));
+
+    await waitFor(() => expect(mockTriggerDownloads).toHaveBeenCalledWith(
+      expect.objectContaining({ overrideSettings: expect.objectContaining({ protect: true }) })
+    ));
+  });
+
   test('passes missingVideoCount 1 to the download dialog when the page reports the video is in the download archive', () => {
     renderModal({ video: { ...neverDownloadedVideo, inArchive: true } });
 
@@ -760,6 +772,17 @@ describe('VideoModal', () => {
       await waitFor(() => {
         expect(screen.getByText('Network error')).toBeInTheDocument();
       });
+    });
+
+    test('shows the fallback, not the transport message, when the server sent no error text', async () => {
+      axios.post.mockRejectedValueOnce(new Error('Request failed with status code 502'));
+
+      renderModal({ video: neverDownloadedVideo });
+
+      await userEvent.click(screen.getByRole('button', { name: /ignore/i }));
+
+      expect(await screen.findByText('Failed to update ignore status')).toBeInTheDocument();
+      expect(screen.queryByText('Request failed with status code 502')).not.toBeInTheDocument();
     });
   });
 

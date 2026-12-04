@@ -23,8 +23,11 @@ jest.mock('../../../models', () => ({
 const MessageEmitter = require('../../messageEmitter');
 const { JobVideoDownload } = require('../../../models');
 const YtdlpOutputRouter = require('../YtdlpOutputRouter');
+// The wording itself is tested with youtubeBlockAdvice; these tests check
+// which of its texts the router broadcasts.
+const { botCheckText, http403Hint } = require('../../youtubeBlockAdvice');
 const videoActivity = require('../videoActivity');
-const { VIDEO_PERSISTED_MARKER } = require('../../constants/outputMarkers');
+const { VIDEO_PERSISTED_MARKER, DESTINATION_UNAVAILABLE_MARKER } = require('../../constants/outputMarkers');
 
 const makeMonitor = () => ({
   hasError: false,
@@ -75,6 +78,13 @@ describe('YtdlpOutputRouter', () => {
     expect(videoActivity.snapshot().videos.aaaaaaaaaaa.state).toBe('downloading');
     router.handleStdoutChunk(Buffer.from(`${VIDEO_PERSISTED_MARKER}aaaaaaaaaaa\n`));
     expect(videoActivity.snapshot().videos.aaaaaaaaaaa).toBeUndefined();
+  });
+
+  it('records a video the post-processor refused to move into a folder that looks unmounted', () => {
+    router.handleStdoutChunk(Buffer.from(`${DESTINATION_UNAVAILABLE_MARKER}aaaaaaaaaaa\n`));
+
+    expect([...router.destinationUnavailableIds]).toEqual(['aaaaaaaaaaa']);
+    expect(monitor.processProgress).not.toHaveBeenCalled();
   });
 
   it('releases an archive skip even when extraction never began', () => {
@@ -224,6 +234,31 @@ describe('YtdlpOutputRouter', () => {
       // Consumed lines do not reach the progress monitor or emitter
       expect(monitor.processProgress).not.toHaveBeenCalled();
       expect(MessageEmitter.emitMessage).not.toHaveBeenCalled();
+    });
+
+    it('does not treat a video title containing "ERROR:" as an error', () => {
+      router.handleStdoutChunk('[download] aaaaaaaaaaa: How to fix ERROR: 0x80070057 has already been recorded in the archive\n');
+      router.handleStdoutChunk('[download] How to fix ERROR: 0x80070057 does not pass filter (duration>60), skipping ..\n');
+
+      expect(errorTracker.handleErrorLine).not.toHaveBeenCalled();
+    });
+
+    it('reads a line split across chunks as one line, so a title cut before "ERROR:" is not an error', () => {
+      router.handleStdoutChunk('[download] How to fix ');
+      router.handleStdoutChunk('ERROR: 0x80070057 does not pass filter (duration>60), skipping ..\n');
+
+      expect(errorTracker.handleErrorLine).not.toHaveBeenCalled();
+      expect(router.filterSkippedCount).toBe(1);
+    });
+
+    it('reads a persisted marker split across chunks as one line', () => {
+      router.handleStdoutChunk('[Youtarr:videoPersis');
+      router.handleStdoutChunk('ted] abc123XYZ_d\n');
+
+      expect(MessageEmitter.emitMessage).toHaveBeenCalledWith(
+        'broadcast', null, 'download', 'videosUpdated', { youtubeId: 'abc123XYZ_d' }
+      );
+      expect(monitor.processProgress).not.toHaveBeenCalled();
     });
 
     it('routes WARNING lines to the error tracker without suppressing them', () => {
@@ -464,7 +499,8 @@ describe('YtdlpOutputRouter', () => {
         (c) => c[4] && c[4].errorCode === 'COOKIES_MAY_BE_STALE'
       );
       expect(call).toBeDefined();
-      expect(call[4].text).toMatch(/re-exporting fresh cookies/i);
+      expect(call[4].text).toMatch(/re-export fresh cookies/i);
+      expect(call[4].text).toBe(http403Hint({ cookiesEnabled: true }));
       expect(call[4].text).toMatch(/disable cookies/i);
       expect(
         MessageEmitter.emitMessage.mock.calls.some(
@@ -482,6 +518,19 @@ describe('YtdlpOutputRouter', () => {
       expect(call).toBeDefined();
       expect(call[4].text).toMatch(/likely expired or rotated/i);
       expect(call[4].text).not.toMatch(/set cookies/i);
+      expect(call[4].text).toBe(botCheckText({ cookiesEnabled: true }));
+    });
+  });
+
+  describe('context-aware hints without cookies', () => {
+    it('gives a 403 the hint for a run without cookies', () => {
+      router.handleStderrChunk('HTTP Error 403: Forbidden\n');
+
+      const call = MessageEmitter.emitMessage.mock.calls.find(
+        (c) => c[4] && c[4].errorCode === 'COOKIES_RECOMMENDED'
+      );
+      expect(call).toBeDefined();
+      expect(call[4].text).toBe(http403Hint({ cookiesEnabled: false }));
     });
   });
 
@@ -831,6 +880,15 @@ describe('YtdlpOutputRouter', () => {
         'downloadProgress',
         { text: 'Progress 2', progress: null }
       );
+    });
+
+    it('processes a last stdout line that never got its newline', () => {
+      router.handleStdoutChunk('ERROR: final line');
+      expect(errorTracker.handleErrorLine).not.toHaveBeenCalled();
+
+      router.dispose();
+
+      expect(errorTracker.handleErrorLine).toHaveBeenCalledWith('ERROR: final line', 'stdout');
     });
 
     it('is a no-op when nothing is pending', () => {

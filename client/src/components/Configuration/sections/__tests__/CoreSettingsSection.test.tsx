@@ -26,7 +26,7 @@ function renderCore({ config = {}, onConfigChange = jest.fn(), isPlatformManaged
       <CoreSettingsSection
         config={{ ...DEFAULT_CONFIG, ...config }}
         onConfigChange={onConfigChange}
-        isPlatformManaged={{ plexUrl: false, authEnabled: true, useTmpForDownloads: false, ytdlpUpdates: false, ...isPlatformManaged }}
+        isPlatformManaged={{ plexUrl: false, authEnabled: true, useTmpForDownloads: false, ytdlpUpdates: false, externalApiEnabled: false, ...isPlatformManaged }}
         deploymentEnvironment={{ isWsl: false, ...deploymentEnvironment }}
         token="token"
       />
@@ -49,6 +49,13 @@ describe('CoreSettingsSection', () => {
     expect(screen.queryByLabelText(/Default Subfolder/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Manage Subfolders/ })).not.toBeInTheDocument();
     expect(screen.queryByText('Jellyfin / Kodi / Emby Setting Information')).not.toBeInTheDocument();
+  });
+
+  test('the protect manual downloads switch saves its setting', async () => {
+    const onConfigChange = jest.fn();
+    renderCore({ onConfigChange });
+    await userEvent.click(screen.getByRole('checkbox', { name: 'Protect manual downloads' }));
+    expect(onConfigChange).toHaveBeenCalledWith({ protectManualDownloads: true });
   });
 
   test('the flat structure switch only changes after confirming, and names TV folders', async () => {

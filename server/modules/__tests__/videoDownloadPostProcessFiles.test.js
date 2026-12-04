@@ -38,6 +38,7 @@ jest.mock('../configModule', () => ({
   stopWatchingConfig: jest.fn(),
   getCookiesPath: jest.fn(() => null),
   getDefaultSubfolder: jest.fn(() => null),
+  getYtdlpCacheDir: jest.fn(() => '/mock/ytdlp-cache'),
   ffmpegPath: '/usr/bin/ffmpeg',
   atomicParsleyPath: '/usr/bin/AtomicParsley',
   directoryPath: '/library',
@@ -77,10 +78,19 @@ const mockChannelVideo = {
 jest.mock('../../models/channel', () => mockChannel);
 jest.mock('../../models/channelvideo', () => mockChannelVideo);
 
+const mockVideo = {};
+
 jest.mock('../../models', () => ({
   JobVideoDownload: mockJobVideoDownload,
-  Channel: mockChannel
+  Channel: mockChannel,
+  Video: mockVideo
 }));
+
+const mockLibraryRootCheck = {
+  channelFolderCreationBlock: jest.fn(() => Promise.resolve(null))
+};
+
+jest.mock('../libraryRootCheck', () => mockLibraryRootCheck);
 
 const mockVideoPersistence = {
   persistDownloadedVideoForJob: jest.fn(() => Promise.resolve(null))
@@ -156,6 +166,7 @@ describe('videoDownloadPostProcessFiles', () => {
     mockEpisodePlacement.planEpisode.mockResolvedValue(null);
     mockEpisodePlacement.moveEpisodeFiles.mockResolvedValue([]);
     mockEpisodePlacement.writeEpisodeMetadata.mockResolvedValue();
+    mockLibraryRootCheck.channelFolderCreationBlock.mockResolvedValue(null);
     Channel.findOne.mockResolvedValue(null);
     Channel.findAll.mockResolvedValue([]);
     ChannelVideo.findAll.mockResolvedValue([]);
@@ -925,8 +936,26 @@ describe('videoDownloadPostProcessFiles', () => {
 
     expect(mockVideoPersistence.persistDownloadedVideoForJob).toHaveBeenCalledWith({
       jobId: 'test-job-id',
-      youtubeId: 'abc123'
+      youtubeId: 'abc123',
+      protect: false
     });
+  });
+
+  it('persists the video as protected when the download was started with protection', async () => {
+    process.env.YOUTARR_PROTECT_VIDEOS = 'true';
+
+    try {
+      await loadModule();
+      await settleAsync();
+
+      expect(mockVideoPersistence.persistDownloadedVideoForJob).toHaveBeenCalledWith({
+        jobId: 'test-job-id',
+        youtubeId: 'abc123',
+        protect: true
+      });
+    } finally {
+      delete process.env.YOUTARR_PROTECT_VIDEOS;
+    }
   });
 
   it('emits the persisted control marker on stdout after a successful persist', async () => {
@@ -1026,7 +1055,8 @@ describe('videoDownloadPostProcessFiles', () => {
 
       expect(mockVideoPersistence.persistDownloadedVideoForJob).toHaveBeenCalledWith({
         jobId: 'test-job-id',
-        youtubeId: 'abc123'
+        youtubeId: 'abc123',
+        protect: false
       });
     });
 
@@ -1192,6 +1222,131 @@ describe('videoDownloadPostProcessFiles', () => {
 
       // Verify process.exit was called with error code
       expect(process.exit).toHaveBeenCalledWith(1);
+    });
+
+    describe('downloads folder check before the move', () => {
+      const tempJsonPath = '/tmp/youtarr-downloads/Channel/Video Title [abc123].info.json';
+
+      beforeEach(() => {
+        process.argv = ['node', 'script', tempVideoPath];
+        tempPathManager.isEnabled.mockReturnValue(true);
+        tempPathManager.isTempPath.mockReturnValue(true);
+        tempPathManager.convertTempToFinal.mockImplementation((path) => path.replace('/tmp/youtarr-downloads', '/library'));
+        fs.existsSync.mockImplementation((path) => path === tempJsonPath || path === finalVideoPath);
+      });
+
+      it('asks about the channel folder it is about to create, before creating it', async () => {
+        await loadModule();
+        await settleAsync();
+
+        expect(mockLibraryRootCheck.channelFolderCreationBlock).toHaveBeenCalledWith('/library', '/library', mockVideo);
+        expect(fs.ensureDir).toHaveBeenCalledWith('/library');
+        expect(process.exit).not.toHaveBeenCalled();
+      });
+
+      it('asks about the channel folder inside the subfolder a video is routed to', async () => {
+        const nestedTempPath = '/tmp/youtarr-downloads/Channel/Video Title [abc123]/Video Title [abc123].mp4';
+        const nestedTempJsonPath = '/tmp/youtarr-downloads/Channel/Video Title [abc123]/Video Title [abc123].info.json';
+        process.argv = ['node', 'script', nestedTempPath];
+        Channel.findOne.mockResolvedValue({ sub_folder: 'Entertainment', uploader: 'Channel', enabled: true });
+        fs.existsSync.mockImplementation((path) => path === nestedTempJsonPath || path.includes('/library/__Entertainment/Channel'));
+
+        await loadModule();
+        await settleAsync();
+
+        expect(mockLibraryRootCheck.channelFolderCreationBlock).toHaveBeenCalledWith(
+          '/library', '/library/__Entertainment/Channel', mockVideo
+        );
+      });
+
+      // A stdout whose writes finish at once; the real one finishes after the test's wait.
+      const stdoutThatFlushes = () => jest.spyOn(process.stdout, 'write').mockImplementation((chunk, done) => {
+        if (typeof done === 'function') done();
+        return true;
+      });
+
+      it('leaves the video in temp and exits when the downloads folder looks unmounted', async () => {
+        mockLibraryRootCheck.channelFolderCreationBlock.mockResolvedValue({
+          ok: false, reason: 'empty', path: '/library', message: 'The downloads folder is empty.'
+        });
+        const stdoutSpy = stdoutThatFlushes();
+
+        try {
+          await loadModule();
+          await settleAsync();
+        } finally {
+          stdoutSpy.mockRestore();
+        }
+
+        expect(fs.ensureDir).not.toHaveBeenCalled();
+        expect(fs.move).not.toHaveBeenCalled();
+        expect(mockVideoPersistence.persistDownloadedVideoForJob).not.toHaveBeenCalled();
+        expect(logger.error).toHaveBeenCalledWith(
+          expect.objectContaining({
+            reason: 'empty', storageFolder: '/library', detail: 'The downloads folder is empty.', src: tempVideoDir,
+          }),
+          '[Post-Process] The destination folder looks unmounted; not moving this video into it'
+        );
+        expect(process.exit).toHaveBeenCalledWith(1);
+      });
+
+      it('does not claim the refused video stays in temp, where the job\'s cleanup removes it', async () => {
+        mockLibraryRootCheck.channelFolderCreationBlock.mockResolvedValue({
+          ok: false, reason: 'empty', path: '/library', message: 'The downloads folder is empty.'
+        });
+        const stdoutSpy = stdoutThatFlushes();
+
+        try {
+          await loadModule();
+          await settleAsync();
+        } finally {
+          stdoutSpy.mockRestore();
+        }
+
+        expect(logger.error).not.toHaveBeenCalledWith(expect.anything(), '[Post-Process] Files remain in temp location');
+        expect(logger.error).toHaveBeenCalledWith(
+          { videoDirectory: tempVideoDir },
+          '[Post-Process] The video was not saved; the job\'s cleanup removes its temp files'
+        );
+      });
+
+      it('reports the refused move on stdout and exits only once that write has finished', async () => {
+        mockLibraryRootCheck.channelFolderCreationBlock.mockResolvedValue({
+          ok: false, reason: 'empty', path: '/library', message: 'The downloads folder is empty.'
+        });
+        // A stdout whose write of the report stays pending until the test finishes it.
+        let finishWrite;
+        const stdoutSpy = jest.spyOn(process.stdout, 'write').mockImplementation((chunk, done) => {
+          if (String(chunk).startsWith('[Youtarr:destinationUnavailable]')) finishWrite = done;
+          return true;
+        });
+
+        try {
+          await loadModule();
+          await settleAsync();
+
+          expect(stdoutSpy).toHaveBeenCalledWith('[Youtarr:destinationUnavailable] abc123\n', expect.any(Function));
+          expect(process.exit).not.toHaveBeenCalled();
+
+          finishWrite();
+          await settleAsync();
+
+          expect(process.exit).toHaveBeenCalledWith(1);
+        } finally {
+          stdoutSpy.mockRestore();
+        }
+      });
+
+      it('moves the video anyway when the check itself fails', async () => {
+        mockLibraryRootCheck.channelFolderCreationBlock.mockRejectedValue(new Error('db down'));
+
+        await loadModule();
+        await settleAsync();
+
+        expect(fs.ensureDir).toHaveBeenCalledWith('/library');
+        expect(fs.move).toHaveBeenCalled();
+        expect(process.exit).not.toHaveBeenCalled();
+      });
     });
 
     it('exits with error when final file does not exist after move', async () => {
@@ -1911,6 +2066,74 @@ describe('videoDownloadPostProcessFiles', () => {
         expect.stringContaining('/library/Test Channel/Video Title [abc123]/Video Title [abc123].info.json'),
         expect.stringContaining('"_actual_filepath": "/library/__Music/Test Channel/Video Title [abc123]/Video Title [abc123].mp4"')
       );
+    });
+  });
+
+  describe('thumbnail resizing', () => {
+    it('resizes the cached video thumbnail by passing ffmpeg an argument list', async () => {
+      const imagePath = '/library/Channel/Video Title [abc123].jpg';
+      fs.existsSync.mockImplementation((p) => p === jsonPath || p === imagePath);
+
+      await loadModule();
+      await settleAsync();
+
+      expect(childProcess.execFileSync).toHaveBeenCalledWith(
+        '/usr/bin/ffmpeg',
+        [
+          '-loglevel', 'error', '-y',
+          '-i', '/mock/images/videothumb-abc123.jpg',
+          '-vf', 'scale=iw*0.5:ih*0.5',
+          '-q:v', '2',
+          '/mock/images/videothumb-abc123-small.jpg',
+        ],
+        { stdio: 'inherit' }
+      );
+      expect(childProcess.execSync).not.toHaveBeenCalled();
+    });
+
+    it('never hands a bracketed filename token to a shell', async () => {
+      const stem = '/library/Channel/Channel - [$(id)] Video';
+      process.argv = ['node', 'script', `${stem}.mp4`];
+      fs.existsSync.mockImplementation((p) => p === `${stem}.info.json` || p === `${stem}.jpg`);
+
+      await loadModule();
+      await settleAsync();
+
+      expect(childProcess.execFileSync).toHaveBeenCalledWith(
+        '/usr/bin/ffmpeg',
+        expect.arrayContaining(['/mock/images/videothumb-$(id).jpg']),
+        expect.any(Object)
+      );
+      expect(childProcess.execSync).not.toHaveBeenCalled();
+    });
+
+    it('caps a newly downloaded channel thumbnail at 512 px by passing ffmpeg an argument list', async () => {
+      const channelThumbPath = '/mock/images/channelthumb-channel123.jpg';
+      const resizedThumbPath = '/mock/images/channelthumb-channel123-small.jpg';
+      configModule.__setConfig({ writeChannelPosters: true, writeVideoNfoFiles: true });
+      let thumbChecks = 0;
+      fs.existsSync.mockImplementation((p) => {
+        if (p !== channelThumbPath) return p === jsonPath;
+        thumbChecks += 1;
+        return thumbChecks > 1;
+      });
+
+      await loadModule();
+      await settleAsync();
+
+      expect(childProcess.execFileSync).toHaveBeenCalledWith(
+        '/usr/bin/ffmpeg',
+        [
+          '-loglevel', 'error', '-y',
+          '-i', channelThumbPath,
+          '-vf', 'scale=\'min(512,iw)\':\'min(512,ih)\':force_original_aspect_ratio=decrease',
+          '-q:v', '2',
+          resizedThumbPath,
+        ],
+        { stdio: 'pipe' }
+      );
+      expect(fs.renameSync).toHaveBeenCalledWith(resizedThumbPath, channelThumbPath);
+      expect(childProcess.execSync).not.toHaveBeenCalled();
     });
   });
 

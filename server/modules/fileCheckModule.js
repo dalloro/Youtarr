@@ -5,7 +5,7 @@ const { VIDEO_EXTENSIONS, AUDIO_EXTENSIONS, APPLEDOUBLE_FILE_PATTERN } = require
 const { isFileForVideo } = require('./filesystem/pathBuilder');
 const createLimiter = require('./subscriptionImport/concurrencyLimiter');
 const { REMOVAL_REASONS, REMOVAL_COLUMNS, removedColumns, presentColumns } = require('./videoRemovalState');
-const { checkLibraryRoot, isRowUnderLibraryCheck } = require('./libraryRootCheck');
+const { checkLibraryAvailable, isRowUnderLibraryCheck } = require('./libraryRootCheck');
 const configModule = require('./configModule');
 
 // Per-video checks run concurrently up to this bound: each stat costs a full
@@ -111,11 +111,11 @@ class FileCheckModule {
     const listings = new Map();
 
     // An unmounted drive makes every file look gone, so the folder itself is
-    // checked before the first row is marked missing: once per pass, and only
-    // when a pass would mark something.
+    // checked (and a sample of videos looked for in it) before the first row
+    // is marked missing: once per pass, and only when a pass would mark something.
     let libraryCheckPromise = null;
     const getLibraryCheck = () => {
-      libraryCheckPromise ??= checkLibraryRoot(configModule.directoryPath);
+      libraryCheckPromise ??= checkLibraryAvailable(configModule.directoryPath, Video);
       return libraryCheckPromise;
     };
     let heldBack = 0;

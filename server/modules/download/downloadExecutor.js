@@ -354,7 +354,7 @@ class DownloadExecutor {
         try {
           stopRunTimers();
 
-          // Flushes the stderr remainder, then ignores later output.
+          // Flushes the stdout and stderr remainders, then ignores later output.
           router.dispose();
 
           // Check for manual termination before clearing references
@@ -386,8 +386,10 @@ class DownloadExecutor {
             enqueueAutoRetry: this.enqueueAutoRetry,
             cookiesEnabled,
             cookiesPassed: proc.cookiesPassed === true,
+            cookieKey: proc.cookieKey,
             anonymousRetry,
             stdioClosed,
+            protectVideos: postProcessDirectives.protectVideos === true,
           });
           resolve();
         } catch (err) {

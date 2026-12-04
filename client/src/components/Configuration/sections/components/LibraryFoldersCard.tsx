@@ -11,7 +11,7 @@ import { useMediaServerStatus } from '../../../../hooks/useMediaServerStatus';
 import { useContainerWidth } from '../../../../hooks/useContainerWidth';
 import { useNow } from '../../hooks/useNow';
 import { LayoutChip } from '../../../shared/LayoutChip';
-import { InfoTooltip } from '../../common/InfoTooltip';
+import { InfoTooltip } from '../../../shared/InfoTooltip';
 import { PHONE_HIT_AREA } from '../../common/SettingRow';
 import { AttentionItem, SERVER_NAMES, SERVER_ORDER, buildAttention, checkStatus, serversOf } from '../../../../utils/libraryAttention';
 import { LIBRARY_FOLDERS_PATH, libraryFolderLabel, libraryFolderUrl } from '../../../../utils/libraryLayouts';
@@ -195,7 +195,7 @@ export function LibraryFoldersCard({ token, config, isPlatformManaged, deploymen
                   {fact.label}
                   {fact.label === 'Downloads folder' && (
                     <span className={cn('inline-flex', PHONE_HIT_AREA)}>
-                      <InfoTooltip text={downloadsSub} onMobileClick={onMobileTooltipClick} />
+                      <InfoTooltip text={downloadsSub} />
                     </span>
                   )}
                 </dt>

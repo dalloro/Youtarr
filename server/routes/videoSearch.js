@@ -1,18 +1,15 @@
 const express = require('express');
-const rateLimit = require('express-rate-limit');
+const { createRateLimiter } = require('../middleware/rateLimiter');
+const { BOT_CHECK_CODE } = require('../modules/ytdlpBotCheck');
 
 const MAX_QUERY_LENGTH = 200;
 const DEFAULT_COUNT = 25;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHAR_REGEX = /[\u0000-\u001F\u007F]/;
 
-const searchLimiter = rateLimit({
-  windowMs: 60_000,
+const searchLimiter = createRateLimiter({
   max: 10,
-  message: { error: 'Too many search requests, please try again later' },
-  standardHeaders: true,
-  legacyHeaders: false,
-  validate: { trustProxy: false },
+  error: 'Too many search requests, please try again later',
 });
 
 function validate(body, ALLOWED_COUNTS) {
@@ -102,7 +99,7 @@ function createVideoSearchRoutes({ verifyToken, videoSearchModule }) {
    *       499:
    *         description: Client closed the request before search completed
    *       502:
-   *         description: Search failed (yt-dlp error)
+   *         description: Search failed (yt-dlp error). When YouTube answered with its bot check, `error` explains it and `errorCode` is COOKIES_REQUIRED.
    *       504:
    *         description: Search timed out (60s server-side limit)
    */
@@ -136,6 +133,9 @@ function createVideoSearchRoutes({ verifyToken, videoSearchModule }) {
         return res.status(504).json({ error: 'Search timed out' });
       }
       req.log.error({ err, query: validation.query }, 'video search failed');
+      if (err.code === BOT_CHECK_CODE) {
+        return res.status(502).json({ error: err.message, errorCode: BOT_CHECK_CODE });
+      }
       return res.status(502).json({ error: 'Search failed' });
     }
   });

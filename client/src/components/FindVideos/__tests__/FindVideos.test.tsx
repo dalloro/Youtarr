@@ -34,11 +34,12 @@ jest.mock('../../shared/AddChannelDialog', () => ({
   },
 }));
 
+const mockConfig: { preferredResolution: string; protectManualDownloads?: boolean } = { preferredResolution: '1080' };
 jest.mock('../../../hooks/useConfig', () => ({
-  useConfig: () => ({ config: { preferredResolution: '1080' } }),
+  useConfig: () => ({ config: mockConfig }),
 }));
 
-const mockTriggerDownloads = jest.fn().mockResolvedValue(true);
+const mockTriggerDownloads = jest.fn().mockResolvedValue({ ok: true });
 jest.mock('../../../hooks/useTriggerDownloads', () => ({
   useTriggerDownloads: () => ({ triggerDownloads: mockTriggerDownloads, loading: false, error: null }),
 }));
@@ -51,12 +52,14 @@ jest.mock('../../DownloadManager/ManualDownload/DownloadSettingsDialog', () => (
     onClose: () => void;
     videoCount?: number;
     missingVideoCount?: number;
+    defaultProtect?: boolean;
   }) {
     const React = require('react');
     if (!props.open) return null;
     return React.createElement(
       'div',
       { 'data-testid': 'mock-download-dialog' },
+      React.createElement('div', { 'data-testid': 'dialog-default-protect' }, String(props.defaultProtect)),
       React.createElement('div', { 'data-testid': 'dialog-video-count' }, String(props.videoCount ?? 0)),
       React.createElement('div', { 'data-testid': 'dialog-missing-count' }, String(props.missingVideoCount ?? 0)),
       React.createElement(
@@ -124,7 +127,7 @@ const rowTitles = () =>
 describe('FindVideos page', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockTriggerDownloads.mockResolvedValue(true);
+    mockTriggerDownloads.mockResolvedValue({ ok: true });
     mockLocalStatus.mockReturnValue({});
     mockMatchMedia(false);
     window.localStorage.clear();
@@ -312,6 +315,20 @@ describe('FindVideos page', () => {
     });
   });
 
+  test('opens the download dialog with protection on when protecting manual downloads is the default', async () => {
+    mockConfig.protectManualDownloads = true;
+    try {
+      renderWithRouter(<FindVideos token="t" />);
+      await searchFor('q', [result({ youtubeId: 'first000001', title: 'First', duration: 600 })]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Download First' }));
+
+      expect(await screen.findByTestId('dialog-default-protect')).toHaveTextContent('true');
+    } finally {
+      delete mockConfig.protectManualDownloads;
+    }
+  });
+
   test('the row download button queues that one video and leaves the selection alone', async () => {
     renderWithRouter(<FindVideos token="t" />);
     await searchFor('q', [
@@ -337,7 +354,7 @@ describe('FindVideos page', () => {
   });
 
   test('failed download queue keeps selection and shows an error', async () => {
-    mockTriggerDownloads.mockResolvedValueOnce(false);
+    mockTriggerDownloads.mockResolvedValueOnce({ ok: false, message: 'Downloads are paused' });
     renderWithRouter(<FindVideos token="t" />);
     await searchFor('q', [result({ youtubeId: 'never000001', title: 'Never', duration: 600 })]);
 
@@ -346,7 +363,7 @@ describe('FindVideos page', () => {
     fireEvent.click(await screen.findByTestId('selection-menu-download'));
     fireEvent.click(await screen.findByTestId('dialog-confirm'));
 
-    expect(await screen.findByText(/failed to queue selected videos/i)).toBeInTheDocument();
+    expect(await screen.findByText('Downloads are paused')).toBeInTheDocument();
     expect(screen.getByTestId('video-list-selection-pill')).toBeInTheDocument();
   });
 

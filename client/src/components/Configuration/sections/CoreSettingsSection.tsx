@@ -10,7 +10,7 @@ import { SettingsSection } from '../common/SettingsSection';
 import { SettingRow, settingDescriptionId } from '../common/SettingRow';
 import { SettingNote } from '../common/SettingNote';
 import { LibraryFoldersCard } from './components/LibraryFoldersCard';
-import { FlatStructureDialog } from './components/FlatStructureDialog';
+import { FlatStructureDialog } from './components/AffectedChannelsDialog';
 import { ScheduleSummary } from './components/ScheduleSummary';
 import { VideoFilenameTemplate } from './components/VideoFilenameTemplate';
 import { getChannelFilesOptions } from '../helpers';
@@ -21,7 +21,6 @@ interface CoreSettingsSectionProps {
   deploymentEnvironment: DeploymentEnvironment;
   isPlatformManaged: PlatformManagedState;
   onConfigChange: (updates: Partial<ConfigState>) => void;
-  onMobileTooltipClick?: (text: string) => void;
   token: string | null;
   filenameTemplateSaveRequirement?: string | null;
   onFilenameTemplatePreviewSuccess?: (prefix: string) => void;
@@ -42,7 +41,7 @@ const NAMING_TV_NOTE = 'TV shows folders always use Season folders, SxxEyy file 
 
 /** Settings > Core: downloads, media server files, naming, interface, advanced (Core spec). */
 export const CoreSettingsSection: React.FC<CoreSettingsSectionProps> = ({
-  config, deploymentEnvironment, isPlatformManaged, onConfigChange, onMobileTooltipClick, token,
+  config, deploymentEnvironment, isPlatformManaged, onConfigChange, token,
   filenameTemplateSaveRequirement, onFilenameTemplatePreviewSuccess,
 }) => {
   const { hash } = useLocation();
@@ -67,7 +66,7 @@ export const CoreSettingsSection: React.FC<CoreSettingsSectionProps> = ({
       <p className="text-sm text-muted-foreground">How Youtarr downloads videos, and the files it writes next to them.</p>
       <div className="mt-6 flex flex-col gap-8 lg:gap-12">
         <LibraryFoldersCard token={token} config={config} isPlatformManaged={isPlatformManaged}
-          deploymentEnvironment={deploymentEnvironment} onMobileTooltipClick={onMobileTooltipClick} />
+          deploymentEnvironment={deploymentEnvironment} />
 
         <SettingsSection id="downloads" title="Downloads" description="What Youtarr downloads, and when.">
           <SettingRow controlId="channelAutoDownload" label="Automatic downloads"
@@ -104,7 +103,7 @@ export const CoreSettingsSection: React.FC<CoreSettingsSectionProps> = ({
           </SettingRow>
           <SettingRow controlId="videoCodec" label="Preferred video codec" controlSize="select" stackControlOnPhone
             description="Used when YouTube has it; otherwise Youtarr falls back."
-            tooltip="Default lets YouTube pick the best codec (typically VP9 or AV1 at 1440p and above)." onMobileTooltipClick={onMobileTooltipClick}
+            tooltip="Default lets YouTube pick the best codec (typically VP9 or AV1 at 1440p and above)."
             control={(
               <Select id="videoCodec" size="small" inputProps={describedBy('videoCodec')}
                 value={config.videoCodec}
@@ -128,6 +127,9 @@ export const CoreSettingsSection: React.FC<CoreSettingsSectionProps> = ({
               </div>
             )}
           </SettingRow>
+          <SettingRow controlId="protectManualDownloads" label="Protect manual downloads"
+            description={'Turn on "Protect this download from auto-removal" by default for videos you pick and download yourself. You can still change it for each download. Automatic downloads are not affected.'}
+            control={switchFor('protectManualDownloads')} />
         </SettingsSection>
 
         <SettingsSection id="media-server-files" title="Media server files"
@@ -164,7 +166,6 @@ export const CoreSettingsSection: React.FC<CoreSettingsSectionProps> = ({
           <SettingRow controlId="prefixChannelNameInTitle" label="Channel name in embedded title"
             description={'Write the MP4 title as "Channel - Title"; Plex shows it as the video title. New downloads only.'}
             tooltip="Turn it off for a Plex TV Shows library, where the channel is already the show name."
-            onMobileTooltipClick={onMobileTooltipClick}
             control={switchFor('prefixChannelNameInTitle')} />
           <SettingRow controlId="videoFilenamePrefix" label="Video filename template"
             description={(
@@ -196,7 +197,6 @@ export const CoreSettingsSection: React.FC<CoreSettingsSectionProps> = ({
             tooltip={isPlatformManaged.useTmpForDownloads
               ? 'This setting is managed by your platform deployment and cannot be changed.'
               : 'Both options hide unfinished downloads from media servers. Off is faster on local or SSD storage.'}
-            onMobileTooltipClick={onMobileTooltipClick}
             badge={isPlatformManaged.useTmpForDownloads ? <Chip label={elfhosted ? 'Managed by Elfhosted' : 'Platform Managed'} size="small" /> : undefined}
             control={switchFor('useTmpForDownloads', { disabled: isPlatformManaged.useTmpForDownloads })} />
         </SettingsSection>

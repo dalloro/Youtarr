@@ -1,12 +1,11 @@
 const { execFileSync, spawn } = require('child_process');
 const path = require('path');
 
-// Channel title filters and title-show patterns are Python regexes because
-// yt-dlp applies them with Python's re.search. The channel filter preview and
-// validation, and title-show classification, go through this module so a
-// pattern behaves the same there as in real downloads.
-// (Playlist title filters are evaluated separately; see
-// playlistModule.buildTitleFilterRegExp.)
+// Channel title filters, title-show patterns, and playlist title filters
+// (playlistFilters) are Python regexes because yt-dlp applies them with
+// Python's re.search. Preview, validation, playlist filtering, and title-show
+// classification all go through this module so one pattern behaves the same
+// across channels, playlists, and real downloads.
 const SCRIPT_PATH = path.join(__dirname, '../utils/title-filter-regex.py');
 const VALIDATE_TIMEOUT_MS = 2000;
 const MATCH_TIMEOUT_MS = 15000;

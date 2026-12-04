@@ -4,6 +4,7 @@ const JobVideo = require('../models/jobvideo');
 const ChannelVideo = require('../models/channelvideo');
 const channelVideoReanchor = require('./channelVideoReanchor');
 const { PUBLISHED_AT_SOURCE } = require('./constants/publishedAtSource');
+const { buildVideoThumbnailUrl } = require('./constants/youtube');
 const VideoMetadataProcessor = require('./download/videoMetadataProcessor');
 const { REMOVAL_COLUMNS, presentColumns } = require('./videoRemovalState');
 const logger = require('../logger');
@@ -156,7 +157,7 @@ class VideoPersistence {
     const publishedAt = info.upload_date ? this.uploadDateToIso(info.upload_date) : null;
     const availability = info.availability || null;
     const media_type = info.media_type || 'video';
-    const thumbnail = `https://i.ytimg.com/vi/${youtube_id}/mqdefault.jpg`;
+    const thumbnail = buildVideoThumbnailUrl(youtube_id, 'mqdefault');
     const content_rating = info.content_rating || null;
     const age_limit = info.age_limit ?? null;
     const normalized_rating = info.normalized_rating || null;
@@ -225,8 +226,11 @@ class VideoPersistence {
    * Reuses VideoMetadataProcessor so the channelvideos row gets the info.json
    * channel_id, same as the batch path; otherwise VEVO/Topic uploads would
    * get two divergent rows.
+   *
+   * protect marks the video protected from automatic removal. It is never
+   * written false, so a re-download keeps existing protection.
    */
-  async persistDownloadedVideoForJob({ jobId, youtubeId }) {
+  async persistDownloadedVideoForJob({ jobId, youtubeId, protect = false }) {
     if (!jobId || !youtubeId) {
       return null;
     }
@@ -242,7 +246,10 @@ class VideoPersistence {
       return null;
     }
 
-    const videoInstance = await this.upsertVideoForJob(metadata, jobInstance);
+    const videoInstance = await this.upsertVideoForJob(
+      protect ? { ...metadata, protected: true } : metadata,
+      jobInstance
+    );
     // yt-dlp runs the post-processor only for videos this job actually
     // downloaded (never archive skips), so link it to the job even when the
     // row already existed; otherwise a re-download vanishes from the job's

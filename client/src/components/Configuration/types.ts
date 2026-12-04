@@ -87,6 +87,7 @@ export interface PlatformManagedState {
   ytdlpUpdates: boolean;
   /** DATA_PATH sets the downloads folder (platform deployments) */
   youtubeOutputDirectory?: boolean;
+  externalApiEnabled: boolean;
 }
 
 export interface DeploymentEnvironment {

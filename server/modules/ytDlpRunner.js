@@ -2,6 +2,7 @@ const { spawnYtDlp } = require('./ytdlpProcess');
 const path = require('path');
 const fs = require('fs');
 const tempPathManager = require('./download/tempPathManager');
+const { BOT_CHECK_CODE, isBotCheck, createBotCheckError } = require('./ytdlpBotCheck');
 
 const MEMBERS_ONLY_PATTERNS = [
   /join this channel to get access to members-only content/i,
@@ -13,7 +14,11 @@ const MEMBERS_ONLY_PATTERNS = [
 // YouTube uses two phrasings for terminations:
 //   "account has been terminated ..." (TOS violations)
 //   "channel was removed because it violated ..." (community guidelines)
-const TERMINATED_ACCOUNT_PATTERN = /(account has been terminated|channel was removed because it violated)/i;
+// A deleted channel is gone the same way: "This channel does not exist", or
+// yt-dlp's own "The channel/playlist does not exist ..." when YouTube
+// redirects its URL to the home page. "The playlist does not exist" is an
+// empty tab and must not match.
+const TERMINATED_ACCOUNT_PATTERN = /(account has been terminated|channel was removed because it violated|channel(?:\/playlist)? does not exist)/i;
 
 function isMembersOnlyError(message = '') {
   const normalized = String(message);
@@ -128,12 +133,8 @@ class YtDlpRunner {
           fileStream.end();
         }
 
-        // Check for bot detection
-        if (stderr.includes('Sign in to confirm you\'re not a bot') ||
-            stderr.includes('Sign in to confirm that you\'re not a bot')) {
-          const error = new Error('Bot detection encountered. Please set cookies in your Configuration or try different cookies to resolve this issue.');
-          error.code = 'COOKIES_REQUIRED';
-          reject(error);
+        if (isBotCheck(stderr)) {
+          reject(createBotCheckError({ usedCookies: ytDlpProcess.cookiesPassed === true }));
         } else if (code === 0) {
           resolve(stdout);
         } else if (code === null) {
@@ -191,6 +192,8 @@ class YtDlpRunner {
       const stdout = await this.run(args, { timeoutMs });
       return JSON.parse(stdout);
     } catch (error) {
+      // Already worded for the user, and callers key on its code.
+      if (error.code === BOT_CHECK_CODE) throw error;
       if (error.message.includes('timed out')) {
         throw new Error('Failed to fetch video metadata: Request timed out');
       }

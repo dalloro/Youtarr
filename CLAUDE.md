@@ -34,12 +34,12 @@ For multi-part requests (e.g., "review this PR AND explain WebSocket handling"),
 
 - `server.js` is the Express entry point, `db.js` the Sequelize setup, `logger.js` the Pino logger (request correlation; file transport and log scrubber in `logging/`).
 - `routes/`: one file per API area (auth, channels, videos, videoDetail, videoSearch, videoTrash, channelSearch, config, jobs, plex, setup, subscriptions, apikeys, ytdlpOptions, health, status, maintenance, playlists, playlistSubscribeSettings, mediaServers, subfolders, schedules, logs, tvShows, tvTitleShows, tvReorganize, feeds, arrBridge, arrBridgeSettings, youtubeApiKey, externalApi, externalRequests; `runNowResponse` and `overrideSettingsValidator` are helpers). Every file is a dependency-injection factory wired in `routes/index.js`; `middleware/` holds the External API auth.
-- `models/`: Sequelize models (apikey, apikeychannelgrant, arrbridgegrab, channel, channelvideo, episodeconflict, externalapiusagebucket, externalrequest, job, jobvideo, jobvideodownload, mediaserveruser, playlist, playlistsyncstate, playlistvideo, scheduledtaskrun, session, subfolder, tvreorganizeitem, tvreorganizeoperation, tvshow, tvshowpattern, tvshowseason, video, videoclassification, videowatchstatus, watchstatushold, watchstatussynccursor).
+- `models/`: Sequelize models (apikey, apikeychannelgrant, arrbridgegrab, arrbridgesearch, channel, channelvideo, episodeconflict, externalapiusagebucket, externalrequest, job, jobvideo, jobvideodownload, mediaserveruser, playlist, playlistsyncstate, playlistvideo, scheduledtaskrun, session, subfolder, tvreorganizeitem, tvreorganizeoperation, tvshow, tvshowpattern, tvshowseason, video, videoclassification, videowatchstatus, watchstatushold, watchstatussynccursor).
 - `modules/`: class-based singletons holding the business logic, by area:
-  - Downloads: `downloadModule`, `jobModule`, `modules/download/` (yt-dlp command builder, executor, progress monitor, finalizer, run tracker, retry and diagnosis helpers), `ytdlpModule`, cookie handling, `membersAccess` + `membersAccessState` (members-only access per cookie file), `storageGuard`, `archiveModule`, `modules/filenamePreview/` (filename template preview), `modules/constants/` (shared constants).
+  - Downloads: `downloadModule`, `jobModule` (facade over `modules/job/`: registry, queue, lifecycle, persistence, restart recovery, legacy jobs.json migration, archive backfill), `modules/download/` (yt-dlp command builder, executor, progress monitor, finalizer, run tracker, retry and diagnosis helpers), `ytdlpModule`, cookie handling, `membersAccess` + `membersAccessState` (members-only access per cookie file), `storageGuard`, `archiveModule`, `modules/filenamePreview/` (filename template preview), `modules/constants/` (shared constants).
   - Channels: `channelModule` (facade) over `modules/channel/`, `channelSettingsModule`, `channelDownloadAllModule`, `channelSearchModule`, `titleFilterRegex`, `modules/subscriptionImport/`.
   - Playlists: `playlistModule`, `playlistDownloadModule`, `m3uGenerator`, `playlistOutputRefresh`.
-  - Videos and the library: `videosModule`, `videoMetadataModule`, `videoSearchModule`, `videoDeletionModule`, `videoTrashModule`, `videoRemovalState`, `libraryRootCheck`, the rescan (`rescanRowUpdate`, `videoRowGuard`), the info.json cache (`infoJsonSlimmer`, `infoJsonCachePruner`), `subfolderModule`, `modules/filesystem/` (path and file abstraction; the sub-module aggregator pattern to copy).
+  - Videos and the library: `videosModule`, `videoMetadataModule`, `videoSearchModule`, `videoDeletionModule`, `videoTrashModule`, `videoRemovalState`, `libraryRootCheck`, the rescan (`rescanRowUpdate`, `videoRowGuard`, `rescanMissingGate`), the info.json cache (`infoJsonSlimmer`, `infoJsonCachePruner`), `subfolderModule`, `modules/filesystem/` (path and file abstraction; the sub-module aggregator pattern to copy).
   - TV shows and library folders: `modules/tvShows/` (folder layouts, channel shows, title shows, episode numbering and placement, the Library folders API), `modules/reorganize/` (moving downloads between the Videos and TV layouts), `sidecarWriter`, `videoInfoStore`, `subfolderDeletion`.
   - Media servers: `plexModule`, `nfoGenerator`, `modules/mediaServers/` (adapter registry, playlist sync, watch status sync, watch-state holds, the per-folder library check).
   - Scheduling: `scheduleConfig`, `scheduledTaskManager`, `scheduledTaskRuns`, `cronJobs`.
@@ -55,7 +55,7 @@ For multi-part requests (e.g., "review this PR AND explain WebSocket handling"),
 ### Frontend (`client/src/`)
 
 - `App.tsx`: routing plus the global `fetch()` override and axios response interceptor that turn a 503 `requiresDbFix` response into the database error overlay.
-- `components/`: one directory per feature (`Subscriptions/`, `ChannelPage/`, `PlaylistPage/`, `VideosPage/`, `FindVideos/`, `FindChannels/`, `DownloadManager/`, `SubscriptionImport/`, `LibraryFolders/`, `Settings/` + `Configuration/`); `components/shared/` for cross-feature pieces (`VideoModal/`, `DeleteVideosDialog`, `AddChannelDialog`, `Reorganize/`, `LibraryCheck/`, `EpisodeAssign/`); `components/ui/` for theme-neutral primitives; `components/layout/` for the app shell and nav.
+- `components/`: one directory per feature (`Subscriptions/`, `ChannelPage/`, `PlaylistPage/`, `VideosPage/`, `FindVideos/`, `FindChannels/`, `DownloadManager/`, `SubscriptionImport/`, `LibraryFolders/`, `Settings/` + `Configuration/`, `ExternalRequests/`); `components/shared/` for cross-feature pieces (`VideoModal/`, `DeleteVideosDialog`, `AddChannelDialog`, `Reorganize/`, `LibraryCheck/`, `EpisodeAssign/`); `components/ui/` for theme-neutral primitives; `components/layout/` for the app shell and nav.
 - `hooks/`, `contexts/`, `providers/` (auth token, WebSocket, theme, video activity), `themes/` (the `ALL_THEMES` registry), `config/` (the `CONFIG_FIELDS` registry), `types/`, `utils/`.
 
 ### Database
@@ -105,7 +105,7 @@ These apply when you are authoring new code or doing an explicit rewrite. See Sc
 - **DRY when writing the third copy**: if you find yourself writing the same logic a third time in your own new code, extract it.
 - **Single responsibility**: one clear purpose per module, class or function. If a function name needs "and", split it.
 - **Extract deliberately, inline small snippets**: extract a block of roughly 30+ lines with its own props or state, or one used by two structurally different parents; inline one-off snippets. Three similar lines beat a premature abstraction. Before creating a file, decide whether it is substantial enough, which directory it belongs in, and which test file goes alongside it.
-- **File size targets for new files**: backend modules under ~500 lines, frontend components under ~300 lines. Legacy files that exceed them (`jobModule.js`, `channelSettingsModule.js`, `videoDeletionModule.js`, `VideosPage/`, `ChannelVideos.tsx`, `DownloadProgress.tsx`) are not examples to follow.
+- **File size targets for new files**: backend modules under ~500 lines, frontend components under ~300 lines. Legacy files that exceed them (`channelSettingsModule.js`, `videoDeletionModule.js`, `VideosPage/`, `DownloadProgress.tsx`) are not examples to follow.
 - **Named constants for magic values**: timeouts, retry counts, limits and defaults.
 - **Early returns** for error and edge cases, to keep happy-path nesting shallow.
 - **Comments** only where the logic is not self-evident. Do not add docstrings, type comments or explanatory prose to code you did not change.
@@ -172,6 +172,7 @@ When a change creates or invalidates information in this file, a rule file, or `
 ### Release
 - Merging to `dev` builds an RC image (`dev-latest`, `dev-rc.<sha>`); merging `dev` -> `main` triggers a production release with semantic versioning.
 - Commit prefixes: `feat:` (minor), `fix:` (patch), `BREAKING CHANGE:` (major). Docker images auto-publish to `dialmaster/youtarr` on release.
+- The release workflow opens and merges its own `main` -> `dev` merge-back PR; do not create one by hand unless that job failed.
 - CI runs on PRs to both `dev` and `main`. The Claude review workflow (`.github/workflows/claude.yml`) is dormant: it has no GitHub token, so Claude never starts, yet the job still shows green. A green check does not mean a PR was reviewed.
 
 ## Debugging

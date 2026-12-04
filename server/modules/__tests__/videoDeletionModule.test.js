@@ -24,7 +24,7 @@ const { isVideoDirectoryFor } = jest.requireActual('../filesystem/directoryManag
 const { resolveLibraryFolder, locateEpisodeFolders } = jest.requireActual('../filesystem/showFolderCleanup');
 const { extractSubfolderName } = jest.requireActual('../filesystem/pathBuilder');
 // The real path predicates; only the check itself is mocked.
-const { isUnderLibraryCheckPath, libraryCheckCoversRows } = jest.requireActual('../libraryRootCheck');
+const { isUnderLibraryCheckPath, libraryCheckCoversRows, folderHoldsPresentVideos } = jest.requireActual('../libraryRootCheck');
 const { Op } = jest.requireActual('sequelize');
 // A Video.count for a library of `total` videos with none stored under a
 // failing subfolder: a count scoped to the subfolder (an Op.and) finds nothing.
@@ -47,7 +47,7 @@ describe('VideoDeletionModule', () => {
   let mockLibraryLayouts;
   let m3uGenerator;
   let playlistOutputRefresh;
-  let mockCheckLibraryRoot;
+  let mockCheckLibraryAvailable;
 
   beforeEach(() => {
     jest.resetModules();
@@ -67,11 +67,12 @@ describe('VideoDeletionModule', () => {
     };
 
     // The downloads folder looks mounted unless a test says otherwise.
-    mockCheckLibraryRoot = jest.fn().mockResolvedValue({ ok: true });
+    mockCheckLibraryAvailable = jest.fn().mockResolvedValue({ ok: true });
     jest.doMock('../libraryRootCheck', () => ({
-      checkLibraryRoot: mockCheckLibraryRoot,
+      checkLibraryAvailable: mockCheckLibraryAvailable,
       isUnderLibraryCheckPath,
-      libraryCheckCoversRows
+      libraryCheckCoversRows,
+      folderHoldsPresentVideos
     }));
 
     // Mock fs.promises (only the methods videoDeletionModule still calls directly,
@@ -662,7 +663,7 @@ describe('VideoDeletionModule', () => {
       expect(mockFilesystem.cleanupEmptyChannelDirectory).toHaveBeenCalledWith(
         '/test/output/Channel Name',
         '/test/output',
-        { includeIgnorableFiles: true, anyDepth: false }
+        { includeIgnorableFiles: true, anyDepth: false, keepIf: expect.any(Function) }
       );
     });
 
@@ -683,8 +684,45 @@ describe('VideoDeletionModule', () => {
       expect(mockFilesystem.cleanupEmptyChannelDirectory).toHaveBeenCalledWith(
         '/test/output/Channel Name',
         '/test/output',
-        { includeIgnorableFiles: true, anyDepth: false }
+        { includeIgnorableFiles: true, anyDepth: false, keepIf: expect.any(Function) }
       );
+    });
+
+    describe('a channel folder emptied by the delete', () => {
+      // The folder check the cleanup was handed for the deleted video's channel folder.
+      const keepIfAfterDelete = async () => {
+        mockVideo.findByPk.mockResolvedValue({
+          id: 1,
+          youtubeId: 'abc123',
+          filePath: '/test/output/__Music/Artist/Artist - Song [abc123].mp4',
+          removed: false,
+          update: jest.fn().mockResolvedValue()
+        });
+        mockFs.readdir.mockResolvedValue([]);
+        await VideoDeletionModule.deleteVideoById(1);
+        return mockFilesystem.cleanupEmptyChannelDirectory.mock.calls[0][2].keepIf;
+      };
+
+      // Deleted outside Youtarr and not yet marked missing by a rescan: the
+      // folder is what says they were deleted on purpose.
+      test('is kept while other videos on record as present are stored in it', async () => {
+        const keepIf = await keepIfAfterDelete();
+        mockVideo.findOne.mockResolvedValue({ id: 7 });
+
+        await expect(keepIf('/test/output/__Music/Artist')).resolves.toBe(true);
+
+        const under = { [Op.like]: '/test/output/\\_\\_Music/Artist/%' };
+        expect(mockVideo.findOne).toHaveBeenCalledWith(expect.objectContaining({
+          where: { removed: false, [Op.or]: [{ filePath: under }, { audioFilePath: under }] }
+        }));
+      });
+
+      test('may be removed when no video on record as present is stored in it', async () => {
+        const keepIf = await keepIfAfterDelete();
+        mockVideo.findOne.mockResolvedValue(null);
+
+        await expect(keepIf('/test/output/__Music/Artist')).resolves.toBe(false);
+      });
     });
 
     describe('after removing a video folder that sits deeper than a channel folder', () => {
@@ -705,7 +743,7 @@ describe('VideoDeletionModule', () => {
         expect(mockFilesystem.cleanupEmptyChannelDirectory).toHaveBeenCalledWith(
           '/test/output/youtube/Channel Name',
           '/test/output',
-          { includeIgnorableFiles: true, anyDepth: true }
+          { includeIgnorableFiles: true, anyDepth: true, keepIf: expect.any(Function) }
         );
       });
 
@@ -997,7 +1035,7 @@ describe('VideoDeletionModule', () => {
       const video = (id, youtubeId, filePath) => ({ id, youtubeId, filePath, removed: false, update: jest.fn().mockResolvedValue() });
 
       test('refuses every video with the check message and touches nothing', async () => {
-        mockCheckLibraryRoot.mockResolvedValue(emptyRoot);
+        mockCheckLibraryAvailable.mockResolvedValue(emptyRoot);
         const mockVideo1 = video(1, 'abc123', '/test/output/Channel/Channel - Video1 - abc123/video.mp4');
         const mockVideo2 = video(2, 'def456', '/test/output/Channel/Channel - Video2 - def456/video.mp4');
         mockVideo.findByPk.mockResolvedValueOnce(mockVideo1).mockResolvedValueOnce(mockVideo2);
@@ -1011,7 +1049,7 @@ describe('VideoDeletionModule', () => {
       });
 
       test('refuses only the videos under an empty subfolder', async () => {
-        mockCheckLibraryRoot.mockResolvedValue(emptySubfolder);
+        mockCheckLibraryAvailable.mockResolvedValue(emptySubfolder);
         const inMusic = video(1, 'abc123', '/test/output/__Music/Channel/Channel - Video1 - abc123/video.mp4');
         const inRoot = video(2, 'def456', '/test/output/Channel/Channel - Video2 - def456/video.mp4');
         mockVideo.findByPk.mockResolvedValueOnce(inMusic).mockResolvedValueOnce(inRoot);
@@ -1031,7 +1069,7 @@ describe('VideoDeletionModule', () => {
 
         await VideoDeletionModule.deleteVideos([1, 2]);
 
-        expect(mockCheckLibraryRoot).toHaveBeenCalledTimes(1);
+        expect(mockCheckLibraryAvailable).toHaveBeenCalledTimes(1);
       });
     });
 
@@ -1742,7 +1780,7 @@ describe('VideoDeletionModule', () => {
 
       beforeEach(() => {
         mockConfigModule.getConfig.mockReturnValue({ autoRemovalEnabled: true, autoRemovalVideoAgeThreshold: '30' });
-        mockCheckLibraryRoot.mockResolvedValue(emptyRoot);
+        mockCheckLibraryAvailable.mockResolvedValue(emptyRoot);
         mockSequelize.query.mockResolvedValue([]);
       });
 
@@ -1767,7 +1805,7 @@ describe('VideoDeletionModule', () => {
       });
 
       test('runs normally when only an empty subfolder no video is stored in fails the check', async () => {
-        mockCheckLibraryRoot.mockResolvedValue({ ok: false, reason: 'subfolder-empty', path: '/test/__Kids', message: 'The subfolder __Kids is empty.' });
+        mockCheckLibraryAvailable.mockResolvedValue({ ok: false, reason: 'subfolder-empty', path: '/test/__Kids', message: 'The subfolder __Kids is empty.' });
         mockVideo.count.mockImplementation(countNoneUnderSubfolder(12));
 
         const result = await VideoDeletionModule.performAutomaticCleanup();
@@ -1779,7 +1817,7 @@ describe('VideoDeletionModule', () => {
       test('does not consult the check for a dry run', async () => {
         const result = await VideoDeletionModule.performAutomaticCleanup({ dryRun: true });
 
-        expect(mockCheckLibraryRoot).not.toHaveBeenCalled();
+        expect(mockCheckLibraryAvailable).not.toHaveBeenCalled();
         expect(result.skipped).toBeUndefined();
       });
     });
@@ -2762,7 +2800,7 @@ describe('VideoDeletionModule', () => {
     });
 
     test('skips the sweep while the downloads folder looks unmounted and videos are recorded', async () => {
-      mockCheckLibraryRoot.mockResolvedValue({ ok: false, reason: 'empty', path: '/test/output', message: 'The downloads folder is empty.' });
+      mockCheckLibraryAvailable.mockResolvedValue({ ok: false, reason: 'empty', path: '/test/output', message: 'The downloads folder is empty.' });
       mockVideo.count.mockResolvedValue(3);
       mockFilesystem.listSubdirectories.mockResolvedValue(['/test/output/__Music']);
 
@@ -2774,7 +2812,7 @@ describe('VideoDeletionModule', () => {
     });
 
     test('sweeps normally when the folder looks unmounted but nothing downloaded is recorded', async () => {
-      mockCheckLibraryRoot.mockResolvedValue({ ok: false, reason: 'empty', path: '/test/output', message: 'The downloads folder is empty.' });
+      mockCheckLibraryAvailable.mockResolvedValue({ ok: false, reason: 'empty', path: '/test/output', message: 'The downloads folder is empty.' });
       mockVideo.count.mockResolvedValue(0);
       mockFilesystem.listSubdirectories.mockResolvedValue([]);
 
@@ -2785,7 +2823,7 @@ describe('VideoDeletionModule', () => {
     });
 
     test('sweeps an empty subfolder that no recorded video is stored in, so the check passes again', async () => {
-      mockCheckLibraryRoot.mockResolvedValue({ ok: false, reason: 'subfolder-empty', path: '/test/output/__Kids', message: 'The subfolder __Kids is empty.' });
+      mockCheckLibraryAvailable.mockResolvedValue({ ok: false, reason: 'subfolder-empty', path: '/test/output/__Kids', message: 'The subfolder __Kids is empty.' });
       mockVideo.count.mockImplementation(countNoneUnderSubfolder(3));
       mockFilesystem.listSubdirectories
         .mockResolvedValueOnce(['/test/output/__Kids'])
@@ -2795,6 +2833,71 @@ describe('VideoDeletionModule', () => {
 
       expect(result.skipped).toBeUndefined();
       expect(mockFilesystem.cleanupEmptyParents).toHaveBeenCalledWith('/test/output/__Kids', '/test/output');
+    });
+
+    describe('channel folders that videos on record as present are stored in', () => {
+      // Deleted outside Youtarr and not yet marked missing by a rescan: the
+      // folder is what says they were deleted on purpose.
+      // Every folder the sweep visits is empty here: the cleanup removes one
+      // unless the check it was handed says to keep it.
+      const everyFolderIsEmpty = () => mockFilesystem.cleanupEmptyChannelDirectory
+        .mockImplementation(async (dir, baseDir, { keepIf }) => !(await keepIf(dir)));
+      // The present videos on record: Video.findOne answers "stored under this
+      // folder" from their paths, as the database's LIKE would.
+      const presentVideos = (rows) => mockVideo.findOne.mockImplementation(async ({ where }) => {
+        const storedUnder = (value, pattern) => Boolean(value)
+          && value.startsWith(pattern.slice(0, -1).replace(/\\([\\%_])/g, '$1'));
+        return rows.find((row) => where[Op.or].some((column) => {
+          const [name] = Object.keys(column);
+          return storedUnder(row[name], column[name][Op.like]);
+        })) || null;
+      });
+
+      test('keeps such a folder in the downloads folder and removes the other empty ones', async () => {
+        mockFilesystem.listSubdirectories.mockResolvedValue(['/test/output/Watched Channel', '/test/output/Empty Channel']);
+        everyFolderIsEmpty();
+        presentVideos([
+          { filePath: '/test/output/Watched Channel/Watched Channel - Title - abcdefghijk/Title [abcdefghijk].mp4', audioFilePath: null }
+        ]);
+
+        const result = await VideoDeletionModule.cleanupOrphanDirectories();
+
+        expect(result.removed).toEqual(['/test/output/Empty Channel']);
+      });
+
+      test('keeps both folders of a video whose video and audio files are stored in different ones', async () => {
+        mockFilesystem.listSubdirectories
+          .mockResolvedValueOnce(['/test/output/Channel', '/test/output/__Music'])
+          .mockResolvedValueOnce(['/test/output/__Music/Artist', '/test/output/__Music/Empty']);
+        everyFolderIsEmpty();
+        presentVideos([{
+          filePath: '/test/output/Channel/Song [abcdefghijk].mp4',
+          audioFilePath: '/test/output/__Music/Artist/Song [abcdefghijk].mp3'
+        }]);
+
+        const result = await VideoDeletionModule.cleanupOrphanDirectories();
+
+        expect(result.removed).toEqual(['/test/output/__Music/Empty']);
+      });
+
+      test('reads no videos until a folder is found empty', async () => {
+        mockFilesystem.listSubdirectories.mockResolvedValue(['/test/output/A', '/test/output/B']);
+
+        await VideoDeletionModule.cleanupOrphanDirectories();
+
+        expect(mockVideo.findOne).not.toHaveBeenCalled();
+        expect(mockVideo.count).not.toHaveBeenCalled();
+      });
+
+      test('keeps an empty folder whose videos cannot be read, and reports it with the run', async () => {
+        mockFilesystem.listSubdirectories.mockResolvedValue(['/test/output/Empty Channel']);
+        everyFolderIsEmpty();
+        mockVideo.findOne.mockRejectedValue(new Error('db down'));
+
+        const result = await VideoDeletionModule.cleanupOrphanDirectories();
+
+        expect(result).toEqual({ removed: [], errors: ['db down'] });
+      });
     });
 
     test('leaves the Sonarr/Radarr staging folder alone, which is not a channel folder', async () => {
@@ -2828,7 +2931,7 @@ describe('VideoDeletionModule', () => {
       expect(mockFilesystem.cleanupEmptyChannelDirectory).toHaveBeenCalledWith(
         '/test/output/Empty Channel',
         '/test/output',
-        { includeIgnorableFiles: true }
+        { includeIgnorableFiles: true, keepIf: expect.any(Function) }
       );
     });
 
@@ -2845,7 +2948,7 @@ describe('VideoDeletionModule', () => {
       expect(mockFilesystem.cleanupEmptyChannelDirectory).toHaveBeenCalledWith(
         '/test/output/__Music/Empty',
         '/test/output',
-        { includeIgnorableFiles: true }
+        { includeIgnorableFiles: true, keepIf: expect.any(Function) }
       );
     });
 

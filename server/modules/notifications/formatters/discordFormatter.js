@@ -12,8 +12,10 @@ const {
   getSubtitle,
   buildAutoRemovalTitle,
   buildDownloadPauseContent,
+  buildCookiesInvalidContent,
   formatBytes,
-  groupVideosByChannel,
+  videoCountLabel,
+  getAutoRemovalSections,
   getTerminatedCount,
   buildTerminatedCountLabel,
   formatTerminatedChannelLine,
@@ -26,6 +28,8 @@ const {
 } = require('../utils');
 
 const DISCORD_FIELD_VALUE_LIMIT = 1024;
+// Red, like the downloads paused embed: something needs the user.
+const COOKIES_INVALID_COLOR = 0xE53935;
 
 function truncateFieldValueAtLineBoundary(value, limit = DISCORD_FIELD_VALUE_LIMIT) {
   if (!value || value.length <= limit) {
@@ -73,7 +77,7 @@ function formatDownloadMessage(finalSummary, videoData, options = {}) {
       : 'See Youtarr channels list for details.';
 
     fields.push({
-      name: '⚠️ Channels marked terminated',
+      name: '⚠️ Channels marked terminated or deleted',
       value: terminatedValue,
       inline: false
     });
@@ -87,7 +91,7 @@ function formatDownloadMessage(finalSummary, videoData, options = {}) {
       : 'Check Youtarr logs for details.';
 
     fields.push({
-      name: '⚠️ Terminations not auto-disabled',
+      name: '⚠️ Terminated or deleted channels not auto-disabled',
       value: failuresValue,
       inline: false
     });
@@ -209,99 +213,26 @@ function formatPlainMessage(title, body) {
  * @returns {Object} Discord webhook message payload with embeds
  */
 function formatAutoRemovalMessage(cleanupResult) {
-  const { totalDeleted, deletedByAge, deletedByWatched = 0, deletedBySpace, deletedByUsage = 0, freedBytes, plan = {} } = cleanupResult;
-  const ageStrategy = plan.ageStrategy || {};
-  const watchedStrategy = plan.watchedStrategy || {};
-  const spaceStrategy = plan.spaceStrategy || {};
-  const usageStrategy = plan.usageStrategy || {};
+  const title = buildAutoRemovalTitle(cleanupResult.totalDeleted);
+  const description = `Freed **${formatBytes(cleanupResult.freedBytes)}** of storage`;
 
-  const title = buildAutoRemovalTitle(totalDeleted);
-  const description = `Freed **${formatBytes(freedBytes)}** of storage`;
+  const fields = getAutoRemovalSections(cleanupResult).map((section) => {
+    let value = section.groups.map(group =>
+      `📺 **${group.channel}** (${videoCountLabel(group.count)})\n${group.titles.join(', ')}`
+    ).join('\n\n');
 
-  const fields = [];
-
-  if (deletedByAge > 0) {
-    const threshold = ageStrategy.thresholdDays;
-    const { groups, truncatedCount } = groupVideosByChannel(ageStrategy.sampleVideos, 5, deletedByAge);
-    let value = groups.map(group => {
-      const videoLabel = group.count === 1 ? '1 video' : `${group.count} videos`;
-      return `📺 **${group.channel}** (${videoLabel})\n${group.titles.join(', ')}`;
-    }).join('\n\n');
-
-    if (truncatedCount > 0) {
-      value += `\n\n...and ${truncatedCount} more videos`;
+    if (section.truncatedCount > 0) {
+      value += `\n\n...and ${section.truncatedCount} more videos`;
     }
 
-    if (!value) value = `${deletedByAge} ${deletedByAge === 1 ? 'video' : 'videos'}`;
+    if (!value) value = videoCountLabel(section.count);
 
-    fields.push({
-      name: `🕐 Removed by age (exceeded ${threshold}-day limit): ${deletedByAge}`,
+    return {
+      name: `${section.icon} ${section.label}: ${section.count}`,
       value,
       inline: false
-    });
-  }
-
-  if (deletedByWatched > 0) {
-    const { groups, truncatedCount } = groupVideosByChannel(watchedStrategy.sampleVideos, 5, deletedByWatched);
-    let value = groups.map(group => {
-      const videoLabel = group.count === 1 ? '1 video' : `${group.count} videos`;
-      return `📺 **${group.channel}** (${videoLabel})\n${group.titles.join(', ')}`;
-    }).join('\n\n');
-
-    if (truncatedCount > 0) {
-      value += `\n\n...and ${truncatedCount} more videos`;
-    }
-
-    if (!value) value = `${deletedByWatched} ${deletedByWatched === 1 ? 'video' : 'videos'}`;
-
-    fields.push({
-      name: `👁️ Removed after being watched: ${deletedByWatched}`,
-      value,
-      inline: false
-    });
-  }
-
-  if (deletedBySpace > 0) {
-    const threshold = spaceStrategy.threshold;
-    const { groups, truncatedCount } = groupVideosByChannel(spaceStrategy.sampleVideos, 5, deletedBySpace);
-    let value = groups.map(group => {
-      const videoLabel = group.count === 1 ? '1 video' : `${group.count} videos`;
-      return `📺 **${group.channel}** (${videoLabel})\n${group.titles.join(', ')}`;
-    }).join('\n\n');
-
-    if (truncatedCount > 0) {
-      value += `\n\n...and ${truncatedCount} more videos`;
-    }
-
-    if (!value) value = `${deletedBySpace} ${deletedBySpace === 1 ? 'video' : 'videos'}`;
-
-    fields.push({
-      name: `💾 Removed for storage (below ${threshold} threshold): ${deletedBySpace}`,
-      value,
-      inline: false
-    });
-  }
-
-  if (deletedByUsage > 0) {
-    const threshold = usageStrategy.limit;
-    const { groups, truncatedCount } = groupVideosByChannel(usageStrategy.sampleVideos, 5, deletedByUsage);
-    let value = groups.map(group => {
-      const videoLabel = group.count === 1 ? '1 video' : `${group.count} videos`;
-      return `📺 **${group.channel}** (${videoLabel})\n${group.titles.join(', ')}`;
-    }).join('\n\n');
-
-    if (truncatedCount > 0) {
-      value += `\n\n...and ${truncatedCount} more videos`;
-    }
-
-    if (!value) value = `${deletedByUsage} ${deletedByUsage === 1 ? 'video' : 'videos'}`;
-
-    fields.push({
-      name: `💾 Removed to stay under the ${threshold} total size limit: ${deletedByUsage}`,
-      value,
-      inline: false
-    });
-  }
+    };
+  });
 
   return {
     embeds: [{
@@ -349,10 +280,35 @@ function formatDownloadPauseMessage(status) {
   };
 }
 
+/**
+ * Format the "cookies stopped working" notification as a Discord embed
+ * @param {Object} info - see utils.buildCookiesInvalidContent
+ * @returns {Object} Discord webhook payload
+ */
+function formatCookiesInvalidMessage(info) {
+  const { title, summary, effect, action } = buildCookiesInvalidContent(info);
+  return {
+    embeds: [{
+      title,
+      description: summary,
+      color: COOKIES_INVALID_COLOR,
+      fields: [
+        { name: 'What this affects', value: effect, inline: false },
+        { name: 'What to do', value: action, inline: false }
+      ],
+      timestamp: new Date().toISOString(),
+      footer: {
+        text: 'Youtarr'
+      }
+    }]
+  };
+}
+
 module.exports = {
   formatDownloadMessage,
   formatTestMessage,
   formatPlainMessage,
   formatAutoRemovalMessage,
-  formatDownloadPauseMessage
+  formatDownloadPauseMessage,
+  formatCookiesInvalidMessage
 };

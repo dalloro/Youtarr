@@ -19,6 +19,7 @@ const playlistDownloadModule = require('./playlistDownloadModule');
 const storageGuard = require('./storageGuard');
 const episodeConflicts = require('./tvShows/episodeConflicts');
 const membersAccess = require('./membersAccess');
+const { buildWatchUrl } = require('./constants/youtube');
 
 const DEFAULT_FILES_TO_DOWNLOAD = 5;
 // Statuses that end a grouped channel download before its remaining groups run.
@@ -237,6 +238,8 @@ class DownloadModule {
     if (this.getJobDataValue(sourceJobData, 'structurePerVideo')) body.structurePerVideo = true;
     // The retry's label no longer names the External API, so the flag carries it.
     if (this.isExternalRequestJob(sourceJobData, sourceLabel)) body.externalRequest = true;
+    // A repeat try of a blocked Sonarr/Radarr grab stays quiet through its retries.
+    if (this.getJobDataValue(sourceJobData, 'quietBlockedFailure') === true) body.quietBlockedFailure = true;
 
     logger.info(
       { videoCount: retryVideos.length, autoRetryAttempt, channelId, runId },
@@ -591,10 +594,10 @@ class DownloadModule {
       if (failedVideos.length > 0) messageParts.push(`${failedVideos.length} failed`);
       if (autoRetriedCount > 0) messageParts.push(`${autoRetriedCount} queued for auto-retry`);
       if (terminatedChannels.length > 0) {
-        messageParts.push(`${terminatedChannels.length} channel${terminatedChannels.length !== 1 ? 's' : ''} marked terminated`);
+        messageParts.push(`${terminatedChannels.length} channel${terminatedChannels.length !== 1 ? 's' : ''} marked terminated or deleted`);
       }
       if (terminationFailures.length > 0) {
-        messageParts.push(`${terminationFailures.length} termination${terminationFailures.length !== 1 ? 's' : ''} could not be auto-disabled`);
+        messageParts.push(`${terminationFailures.length} terminated or deleted channel${terminationFailures.length !== 1 ? 's' : ''} could not be auto-disabled`);
       }
       let completionText = `Download completed: ${messageParts.join(', ')} across ${groups.length} groups`;
       if (stopped) {
@@ -1013,6 +1016,7 @@ class DownloadModule {
             ownerChannelMap: this.getJobDataValue(jobData, 'ownerChannelMap') || null,
             cookiesEnabled,
             anonymousRetry,
+            protectVideos: overrideSettings.protect === true,
           }
         )).catch(async err => {
           // Covers failures before the executor installs its own process
@@ -1136,25 +1140,25 @@ class DownloadModule {
       overrideSettings.videoCount || configModule.config.channelFilesToDownload || DEFAULT_FILES_TO_DOWNLOAD;
     const allowRedownload = !!overrideSettings.allowRedownload;
 
-    const { candidates } = await playlistDownloadModule.getTrackedVideos(playlist.playlist_id,
-      { PlaylistVideo, Video, playlistModule }, { allowRedownload, excludeActive: true });
+    const { candidates, filteredIds, filterError } = await playlistDownloadModule.getTrackedVideos(playlist.playlist_id,
+      { PlaylistVideo, Video, playlistModule }, { allowRedownload, excludeActive: true, filterBy: playlist });
 
     const baselineAt = playlist.auto_download_baseline_at || null;
     // Initializing requires a successful refresh, handled by doPlaylistDownloads.
     // Never guess an initial batch from playlist position.
-    if (!baselineAt) return { discoveries: [], retries: [] };
+    if (!baselineAt) return { discoveries: [], retries: [], filterError };
     const selected = playlistAutoSelection.selectNewSinceBaseline({
-      candidates, baselineAt, baselineId: playlist.auto_download_baseline_id, limit,
+      candidates, baselineAt, baselineId: playlist.auto_download_baseline_id, limit, filteredIds,
     });
     // Rotate at selection time even if queueing fails or the admitted job is
     // terminated. Discovery/request overlap stays in the discovery allowance.
     await playlistDownloadModule.markRequestedAttempt(playlist.playlist_id,
       selected.retries.map((row) => row.youtube_id), { PlaylistVideo });
     logger.info(
-      { playlist_id: playlist.playlist_id, candidateCount: candidates.length, discoveryCount: selected.discoveries.length, retryCount: selected.retries.length },
+      { playlist_id: playlist.playlist_id, candidateCount: candidates.length, filteredCount: filteredIds.size, discoveryCount: selected.discoveries.length, retryCount: selected.retries.length },
       'Playlist auto-download selection'
     );
-    return selected;
+    return { ...selected, filterError };
   }
 
   async doPlaylistDownloads(playlist, options = {}) {
@@ -1193,23 +1197,37 @@ class DownloadModule {
     if (options.limitToRecent && (!playlist.enabled || !playlist.auto_download)) return 0;
 
     if (isBulk && options.limitToRecent) {
-      const { discoveries, retries } = await this.selectAutoDownloadEntries(playlist, overrideSettings);
+      const { discoveries, retries, filterError } = await this.selectAutoDownloadEntries(playlist, overrideSettings);
       // Finish admitting every discovery settings group before any retry group.
       // Separate jobs make saved retries visible in Download History.
-      const queued = await this.queuePlaylistEntries(playlist, discoveries, {
+      const discoveriesQueued = await this.queuePlaylistEntries(playlist, discoveries, {
         overrideSettings, runId: options.runId, jobLabel: playlistJobLabel(playlist),
       });
-      return queued + await this.queuePlaylistEntries(playlist, retries, {
+      const queued = discoveriesQueued + await this.queuePlaylistEntries(playlist, retries, {
         overrideSettings, runId: options.runId, jobLabel: playlistRetryJobLabel(playlist),
       });
+      if (filterError) {
+        // The videos the user selected are queued above; everything else is
+        // held. Failing here keeps the sweep from recording "no new videos"
+        // for a playlist whose automatic downloads have stopped. The caller
+        // reads `queued` so those jobs still count.
+        throw Object.assign(
+          new Error(`Download filters could not be evaluated, so automatic downloads for this playlist are on hold: ${filterError}`),
+          { code: 'PLAYLIST_FILTER_ERROR', queued }
+        );
+      }
+      return queued;
     }
 
-    // Explicit IDs override ignored; all other eligibility rules are shared.
-    const { candidates: entries } = await playlistDownloadModule.getTrackedVideos(playlist.playlist_id,
+    // Explicit IDs override ignored and the playlist's download filters, which
+    // apply to "download all"; all other eligibility rules are shared.
+    const { candidates, filteredIds } = await playlistDownloadModule.getTrackedVideos(playlist.playlist_id,
       { PlaylistVideo, Video, playlistModule }, {
         youtubeIds: isBulk ? undefined : youtubeIds,
         includeIgnored: !isBulk, allowRedownload, excludeActive: true,
+        filterBy: isBulk ? playlist : null,
       });
+    const entries = candidates.filter((row) => !filteredIds.has(row.youtube_id));
     return this.queuePlaylistEntries(playlist, entries, {
       overrideSettings, runId: options.runId, jobLabel: playlistJobLabel(playlist),
     });
@@ -1271,7 +1289,7 @@ class DownloadModule {
 
     let queued = 0;
     for (const group of groups) {
-      const urls = group.youtubeIds.map((id) => `https://www.youtube.com/watch?v=${id}`);
+      const urls = group.youtubeIds.map((id) => buildWatchUrl(id));
       const groupOverride = {
         resolution: group.resolution,
         audioFormat: group.audioFormat,
@@ -1282,6 +1300,7 @@ class DownloadModule {
       if (routing.subfolderFallback !== undefined) groupOverride.subfolderFallback = routing.subfolderFallback;
       if (routing.ratingOverride !== undefined) groupOverride.rating = routing.ratingOverride;
       if (routing.ratingFallback !== undefined) groupOverride.ratingFallback = routing.ratingFallback;
+      if (overrideSettings.protect === true) groupOverride.protect = true;
       // doSpecificDownloads accepts an Express-request shape (.body). runId ties
       // these jobs into the parent run so its summary aggregates them.
       const admission = await this.doSpecificDownloads({ body: { urls, overrideSettings: groupOverride, jobLabel, runId, ownerChannelMap } });

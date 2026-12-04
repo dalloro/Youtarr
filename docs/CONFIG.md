@@ -73,7 +73,7 @@ Configuration can be modified through:
 
 ### Scheduling
 
-All nine recurring tasks can be configured in **Settings -> Scheduling**. Schedules are stored in `config.json` as cron expressions. Every schedule offers a daily time picker, preset intervals, or a custom cron expression. The 15 and 30 minute presets are available for every task, but the page shows a warning when any task other than automatic downloads is set to run more than once an hour, because those tasks do full-library or network work on every run; the choice is still yours. **Custom cron** accepts five fields (minute, hour, day of month, month, day of week), or six fields with seconds first. Runs must be at least 15 minutes apart: an expression such as `*/5 * * * *` is rejected, and a six-field expression needs a single fixed seconds value.
+All ten recurring tasks can be configured in **Settings -> Scheduling**. Schedules are stored in `config.json` as cron expressions. Every schedule offers a daily time picker, preset intervals, or a custom cron expression. The 15 and 30 minute presets are available for every task, but the page shows a warning when any task other than automatic downloads is set to run more than once an hour, because those tasks do full-library or network work on every run; the choice is still yours. **Custom cron** accepts five fields (minute, hour, day of month, month, day of week), or six fields with seconds first. Runs must be at least 15 minutes apart: an expression such as `*/5 * * * *` is rejected, and a six-field expression needs a single fixed seconds value.
 
 | Config key | Default | Task |
 | --- | --- | --- |
@@ -86,23 +86,25 @@ All nine recurring tasks can be configured in **Settings -> Scheduling**. Schedu
 | `ytdlpUpdateFrequency` | `0 4 * * *` | Automatic yt-dlp update checks |
 | `channelFeedCheckFrequency` | `30 * * * *` | Read each subscribed channel's YouTube RSS feeds (its public uploads, and its members-only uploads when it has any) and, only when one shows an upload Youtarr has not listed yet, list that channel's tabs with yt-dlp so its video list is current before you open it. At most 60 tab listings per run, one at a time with a pause between them; the rest wait for the next run. A channel that has never had a members-only video is asked for that feed once a day. The feeds do not show everything (a changed title, a live stream that ended), so each tab is still listed in full at least once a day when its channel page is opened. YouTube's feeds are often unavailable for a while (hours at a time on some days). Such a run is recorded as skipped and changes nothing: no video list is altered, and channel pages still refresh themselves when opened. |
 | `channelVideoCountsFrequency` | `45 4 * * *` | Look up subscribed channel tabs' public video counts on YouTube for the download percentages. With a YouTube API key every channel is counted each run. Without one, yt-dlp counts up to 200 tabs per run, one at a time with a pause between lookups and without cookies, choosing channels whose counts are at least three days old (oldest attempt first), so a large library fills in over several runs; channel pages you open are counted on demand. A run stops at the next channel while a download is running and continues on a later run. If YouTube rate-limits or bot-checks the lookups, refreshes pause for 6 hours (doubling up to 24 hours while it keeps happening). If cookies are configured and YouTube bot-checks two runs in a row that send no cookies (common on VPS and datacenter IPs), these runs switch to sending your cookies, still one lookup at a time, and try again without them after 30 days; on an IP that always needs cookies, that retry costs about a day of missed counts each month. Startup also counts channels whose counts are missing or old. |
+| `cookieCheckFrequency` | `10 */8 * * *` | Ask YouTube whether the cookies still belong to a signed-in session, and notify you when they stop working. Runs only while cookies are enabled. See [Cookie Check and Notification](#cookie-check-and-notification). |
 
 Times use the server timezone, shown on the Scheduling page and configured through `TZ`. Interval presets follow the clock: "Every 4 hours" runs at 00:00, 04:00, 08:00, and so on. Changing a schedule takes effect after saving, without a restart or immediate execution. To run a task immediately, use its **Run now** button. Running tasks are allowed to finish. Invalid schedule submissions are rejected without saving other changes.
 
-Existing feature switches still control downloads, watch sync, video removal, and yt-dlp updates. Empty-folder cleanup continues even when video removal is disabled. Elfhosted manages yt-dlp updates itself. The archive repair and filesystem rescan retain their startup passes, which appear in the run history with the `startup` trigger.
+Existing feature switches still control downloads, watch sync, video removal, yt-dlp updates, and the cookie check (which follows **Enable Cookies**). Empty-folder cleanup continues even when video removal is disabled. Elfhosted manages yt-dlp updates itself. The archive repair and filesystem rescan retain their startup passes, which appear in the run history with the `startup` trigger.
 
 The Scheduling page also shows what the scheduler is actually doing: an **Upcoming runs** list, and on each card the next run, whether the task is running now, and its last recorded run with the outcome (for example "completed: Deleted 12 videos and freed 8.10 GB"). If a saved expression could not be scheduled, the card says so in red. Every time on the page is shown in the server timezone, whatever zone your browser is in, and the page updates live over the WebSocket connection, and also refreshes every minute (every 30 seconds while a task runs) and when you return to the tab. Run history is stored in the database (`scheduled_task_runs`: the last 20 runs per task, plus the newest run of each outcome so the last yt-dlp install is always kept), never in `config.json`. If a run is still in progress at its next scheduled time, that occurrence is recorded as skipped; starting a task manually while it is already running (from its schedule, a startup pass, or another manual start) is refused, so only scheduled occurrences are recorded as skipped; a run cut short by a restart is recorded as interrupted.
 
 **Run now** starts a task immediately with the saved settings, and the run appears in the history with the `manual` trigger. The button is disabled, with the reason shown next to it:
 - while the task is running, whether that run came from its schedule, a startup pass, or another manual start (the Maintenance rescan, Watch Status **Sync Now**, the YT-DLP page's update button, or **Download new** in Downloads). For automatic downloads, "running" lasts until the sweep's last download finishes, including its playlist downloads and any automatic retries. The run's history entry records the check for new videos and the queuing of downloads; the downloads themselves are summarized in Download History and notifications;
-- while its feature is turned off (watch status sync, automatic yt-dlp updates; the card links to the page that turns it on);
-- for automatic downloads, while downloads are paused by a storage limit;
+- while its feature is turned off (watch status sync, automatic yt-dlp updates, the cookie check; the card links to the page that turns it on);
+- for automatic downloads, while downloads are paused (by a storage limit, or because the downloads folder looks unavailable);
 - for watch status sync, while no media server is connected;
+- for the cookie check, while cookies are enabled but no cookie file is active;
 - for channel video counts without a YouTube API key, while YouTube has paused lookups or a download is running.
 
 Automatic downloads can be run now even when automatic downloads are turned off: the switch only stops the schedule, and Run now does the same channel and playlist sweep as **Download new**.
 
-Only channel video counts can't be run again within 15 minutes of their last start, the same spacing schedules must keep; the card says when Run now becomes available. Automatic downloads can run again as soon as the previous sweep has finished, the same as **Download new**. The page-specific buttons (Sync Now, the YT-DLP update button, Download new) keep working while the schedule is turned off. Automatic video cleanup asks for confirmation first, because it deletes files.
+Channel video counts, the check for new videos, and the cookie check can't be run again within 15 minutes of their last start, the same spacing schedules must keep; the card says when Run now becomes available. Automatic downloads can run again as soon as the previous sweep has finished, the same as **Download new**. The page-specific buttons (Sync Now, the YT-DLP update button, Download new) keep working while the schedule is turned off. Automatic video cleanup asks for confirmation first, because it deletes files.
 
 Youtarr must be running at the scheduled time; missed occurrences are not replayed. If your server is switched off overnight, choose a time when it is running. Restore default changes the schedule in the form; save to apply it. Valid custom expressions are preserved on upgrade, with one exception: a schedule that ran more often than every 15 minutes, which only a hand-edited `config.json` could produce, is thinned when Youtarr starts. Runs closer than 15 minutes apart are dropped and the hours and days are kept, so `*/5 * * * *` becomes `*/15 * * * *` and `0,5 2 * * 0` becomes `0 2 * * 0`. The change is logged with the old and new expression. If a hand-edited expression is invalid, the old timer remains active until a valid edit; after a restart, that task stays unscheduled. Check server logs for the affected configuration key.
 
@@ -178,6 +180,15 @@ Youtarr must be running at the scheduled time; missed occurrences are not replay
 - **Description**: Layout of the main downloads folder, for files saved directly in it rather than in a `__subfolder`. `"videos"` saves each video movie-style, as before. `"tv"` saves channels as TV shows (`<show>/Season NN/SxxEyy - Title [id].ext`) for a TV-type media server library. Each `__subfolder` has its own layout, set on Settings -> **Library folders**.
 - **Note**: Changed only on Settings -> **Library folders** (`PUT /api/library-folders`, or the reorganize it hands off to). When the main folder holds downloaded videos, the change moves them into the other layout after you review the move (the reorganize); a direct change is refused while a download runs. `/updateconfig` keeps the stored value, so a Settings save never changes it. Switching the main folder to TV writes a `.plexignore` containing `__*/*` to the main folder, so a Plex TV library pointed there skips the subfolders.
 - **TV folders are video-only**: TV library scanners skip audio files. A channel or playlist whose download type is MP3 cannot be saved to a TV folder, a folder with MP3 channels or playlists cannot switch to TV, and a download request that names a TV folder together with an MP3 type is refused. When the destination is only known per video (a pasted URL whose channel saves to a TV folder, an MP3 playlist with a video from such a channel), the MP3 type is downgraded to video for that video, so the episode is saved as video; an MP3 playlist's such videos therefore have no audio file and are left out of its music playlist sync (`unsyncable_count`).
+
+### Protect Manual Downloads
+- **Config Key**: `protectManualDownloads`
+- **Type**: `boolean`
+- **Default**: `false`
+- **Description**: The download dialog has a **Protect this download from auto-removal** switch. When it is on, every video that download brings in is marked Protected, so [auto-removal](#auto-removal-settings) never deletes it. This setting decides whether that switch starts on or off; you can still change it for each download.
+- **Applies to**: downloads you start yourself through the download dialog (pasted URLs, videos picked on a channel, playlist, Videos or Find Videos page, a single video's download button, and a channel's Download All). Scheduled automatic downloads, the **Download new from all channels** run, and downloads sent with an API key are never protected by it.
+- **Note**: Protection is only ever added. Re-downloading a video that is already Protected with the switch off leaves it Protected, and a video that was skipped because it is already downloaded is not changed. Remove protection from the video itself.
+- **UI**: Settings -> Core -> **Downloads** -> **Protect manual downloads**.
 
 ### Video Filename Template
 - **Config Key**: `videoFilenamePrefix`
@@ -522,6 +533,46 @@ is a config field.
   timeout (60 seconds), or an unusable external file. One test runs at a time,
   and tests are limited to 5 per minute.
 
+### Cookie Check and Notification
+
+When cookies expire or YouTube rotates them, public videos keep downloading
+without them, so nothing looks wrong, while members-only videos, Watch Later
+and private playlists stop working. Youtarr watches for this in two ways and
+sends one notification through your [notification services](#notifications).
+
+- **Scheduled check**: while cookies are enabled, the **Check YouTube
+  cookies** task runs the same test as **Test cookies** every 8 hours
+  (`cookieCheckFrequency`, default `10 */8 * * *`). It appears in Settings ->
+  Scheduling like every other task, with its last result and a **Run now**
+  button. The check has to fail twice in a row before it notifies, so a
+  one-time change on YouTube's side does not raise an alert.
+- **Downloads**: when a download run that used the cookies gets yt-dlp's
+  "cookies are no longer valid" warning, Youtarr notifies right away, without
+  waiting for the next check. The report appears in the task's history with
+  the `download` trigger. A run that also hit a bot check is left to the
+  scheduled check, and so is a run that started before you replaced the
+  cookies: its warning is about the old file, not the new one.
+
+What counts as "stopped working": YouTube no longer treating the cookies as a
+signed-in session, or an external cookie file that yt-dlp can no longer load. A
+network problem, a timeout, or a bot check does not count, and neither breaks
+nor adds to the two-in-a-row count: bot checks come and go by IP address even
+while the cookies are fine. Such a check is recorded as skipped.
+
+The notification is sent once per cookie file. Uploading new cookies, or
+changing the external file, starts over. A cookie file that passes again and
+later fails is not notified a second time, and there is no "working again"
+message. An external file that could not be read at all is the exception:
+once it is readable again, a later outage notifies again. If notifications are
+turned off or no service accepts the message, the next failing check or
+download tries again, so turning notifications on later still tells you about
+cookies that are already broken. A rejection reported by a download counts as
+the first failed check, so one failing check after it is enough to retry.
+
+There is no separate switch: the notification follows **Enable
+Notifications**, like the downloads paused notification. For a webhook, add an
+Apprise `json://` or `form://` URL as a notification service.
+
 ### External Cookie File
 
 To refresh cookies from an external script or service, set the optional
@@ -612,6 +663,7 @@ Youtarr uses [Apprise](https://github.com/caronc/apprise) to send notifications 
 - **Type**: `boolean`
 - **Default**: `false`
 - **Description**: Enable notifications when new videos are downloaded
+- **Note**: The same switch covers the other notifications Youtarr sends: automatic cleanup, downloads pausing and resuming, and [YouTube cookies that stopped working](#cookie-check-and-notification). None of them has a switch of its own.
 
 ### Apprise URLs
 - **Config Key**: `appriseUrls`
@@ -658,7 +710,7 @@ Each entry in the array is an object with the following properties:
 
 `{youtubeId}` is the only variable. Youtarr replaces it with the YouTube ID of the video. The template must be a full `http://` or `https://` URL of at most 500 characters. When the setting is empty, notifications do not change.
 
-The link appears in the services with rich formatting: Discord, Slack, Telegram and Email. Services that receive plain text have no link. Auto removal and download pause notifications have no link, because they do not list videos you can open.
+The link appears in the services with rich formatting: Discord, Slack, Telegram and Email. Services that receive plain text have no link. Auto removal, download pause and cookie notifications have no link, because they do not list videos you can open.
 
 **Examples:**
 
@@ -931,7 +983,7 @@ Settings for the Sonarr/Radarr bridge, served under `/arr/`. See [Sonarr and Rad
 - **Allowed options**: Each option you enter is resolved to its canonical yt-dlp name (so shortened names and short forms like `-N 4` or `--embed-th` work) and checked against an allowlist in `server/modules/download/ytdlpOptionTable.js`. Options fall into three groups:
   - **Allowed**: safe tuning knobs (format, retries, subtitles, geo-bypass, ffmpeg embeds, etc.) are accepted as entered.
   - **Allowed with a warning**: safe options that usually break downloads or override something Youtarr manages (e.g. `--simulate`, `--quiet`, `--extract-audio`, `--no-match-filters`), including options that change the file types Youtarr looks for (`.mp4` video, `.mp3` audio, `.jpg` thumbnails), such as `--merge-output-format`, `--recode-video`, `--audio-format`, and `--convert-thumbnails`. They still run; the Settings page shows why they may cause problems.
-  - **Blocked**: options that can run programs or load code (`--exec`, `--use-postprocessor`, `--plugin-dirs`, ...) or pass raw arguments to other programs (`--postprocessor-args`, `--downloader-args`), read or write files on the server (`--batch-file`, `--load-info-json`, `--config-locations`, ...), rewrite the video details Youtarr names files from (`--parse-metadata`, `--replace-in-metadata`), replace the yt-dlp binary (`--update`, `--update-to`), put credentials or sign-in data in plain text or in the logs (`--username`, `--password`, `--netrc`, `--add-headers`, `--print-traffic`, ...), remove Youtarr's own post-processing (`--no-exec`), or take over a resource Youtarr manages (`--output`/`--paths`, `--cookies`, `--download-archive`, `--proxy`, `-4`/`-6`, `--limit-rate`, `--sleep-requests`). Anything Youtarr does not recognize is blocked too (fail closed).
+  - **Blocked**: options that can run programs or load code (`--exec`, `--use-postprocessor`, `--plugin-dirs`, ...) or pass raw arguments to other programs (`--postprocessor-args`, `--downloader-args`), read or write files on the server (`--batch-file`, `--load-info-json`, `--config-locations`, ...), rewrite the video details Youtarr names files from (`--parse-metadata`, `--replace-in-metadata`), cut the video ID off file names, which Youtarr needs to identify each download (`--trim-filenames`), replace the yt-dlp binary (`--update`, `--update-to`), put credentials or sign-in data in plain text or in the logs (`--username`, `--password`, `--netrc`, `--add-headers`, `--print-traffic`, ...), remove Youtarr's own post-processing (`--no-exec`), or take over a resource Youtarr manages (`--output`/`--paths`, `--cookies`, `--download-archive`, `--proxy`, `-4`/`-6`, `--limit-rate`, `--sleep-requests`). Anything Youtarr does not recognize is blocked too (fail closed).
 - **What happens to a blocked option**: a blocked option (and its values) is skipped; the rest of your options still apply. Options Youtarr cannot read are skipped too: a missing value skips everything after it, and an unclosed quote skips all custom args. The Settings page lists what is skipped and why for the saved args (on load and after each Save), and for unsaved edits when you click Validate. Saving a *changed* value that contains a blocked option is rejected (400); an unchanged value is not re-checked, so saving other settings is never blocked by previously-saved custom args.
 - **Order**: Custom args are appended LAST in the yt-dlp command, after Youtarr's managed flags. Per yt-dlp's last-wins semantics, your flags can override managed ones (e.g. `--retries 5` overrides Youtarr's default `--retries 2`).
 - **Note**: Power-user feature. Incorrect flags can prevent downloads from working entirely or break Youtarr's behavior in unexpected ways. Use the "Validate Arguments" button in the UI to check your args before saving; it reports blocked and risky options and argparse-checks the rest against yt-dlp.
@@ -1074,6 +1126,8 @@ While paused:
 
 If a measurement fails (for example, disk space cannot be read), that limit does not pause downloads.
 
+Downloads also pause the same way, with no setting to configure, while the downloads folder looks unavailable and videos are on record there: it does not exist, cannot be read, is empty, or most downloaded videos are not where Youtarr saved them (a share that is not mounted, or a volume mapping that points at a different folder). New files would otherwise land outside your library. A video you deleted outside Youtarr (in your media server, or by hand) does not count as long as its channel folder is still there, so deleting most of your library that way does not pause downloads. An empty downloads folder only pauses them while videos Youtarr still counts as downloaded are on record: a library that automatic cleanup emptied, with only deleted or missing videos left on record, keeps downloading. They resume on their own once the folder is back, or as soon as a rescan repairs the stored paths of files you moved yourself. The folder check is reused for 30 seconds. If a check takes longer than 10 seconds, Youtarr keeps its previous answer until the share responds, so a slow, dead share does not resume downloads; with no previous answer, it does not pause them. See [Every Video Shows as Missing After I Moved the Library](TROUBLESHOOTING.md#every-video-shows-as-missing-after-i-moved-the-library).
+
 Size values must be a positive whole number followed by `MB`, `GB` or `TB` (for example `500GB`), or blank for off. Saving any other value from the UI or API is rejected. A malformed value hand-edited into `config.json` is fixed when the file is loaded (at startup, or when Youtarr notices the edit while running): spacing and unit case are corrected where possible (`"500 gb"` becomes `"500GB"`), and anything else, including `0`, is cleared to off, with a warning in the logs. This also applies to `autoRemovalUsageLimit`.
 
 When combining these with Auto Removal, set the pause usage limit at or above `autoRemovalUsageLimit`, and the pause free-space minimum at or below `autoRemovalFreeSpaceThreshold`. Otherwise cleanup stops before storage is back within the pause limit and downloads stay paused. The settings page warns about this.
@@ -1101,9 +1155,16 @@ Settings for API key authentication used by the "Send to Youtarr" bookmarklet, m
 - **Config Key**: `apiKeyRateLimit`
 - **Type**: `number`
 - **Default**: `10`
-- **Description**: Maximum download requests per minute per API key
+- **Description**: Maximum legacy download requests per minute per API key
 - **Range**: 1-100
-- **Note**: Helps prevent abuse from external integrations. Each API key is rate-limited independently.
+- **Note**: Applies to legacy download keys. Versioned external access has separate read, write, and durable workload limits; see [External API rate limits](EXTERNAL_API.md#rate-limits).
+
+### Requests Navigation Link
+- **Config Key**: `showRequestsNavLink`
+- **Type**: `boolean`
+- **Default**: `true`
+- **Description**: Controls whether the administrator Requests page appears in the application navigation when the versioned external API is enabled.
+- **Note**: This setting cannot enable the Requests page unless `EXTERNAL_API_ENABLED` resolves to `true` after trimming whitespace and ignoring letter case; the environment capability is the controlling gate.
 
 For detailed information on creating and using API keys, see [API Integration Guide](API_INTEGRATION.md).
 
@@ -1158,10 +1219,12 @@ The Maintenance page's last-run summary comes from the scheduled task run histor
     "videosMarkedMissing": 3,
     "videosScanned": 8421,
     "filesFoundOnDisk": 8423,
+    "videosNotMarkedMissing": 0,
+    "videosMissing": 2,
     "errorMessage": null
   }
   ```
-- **Description**: The outcome of the most recent filesystem reconciliation pass (the `backfillVideoMetadata` run), whether it was started by the schedule, the server-startup pass, or the manual "Rescan files on disk" action on the Maintenance & Rescan settings page. Surfaced read-only on that page so users can see when the last scan ran and what it found or fixed.
+- **Description**: The outcome of the most recent filesystem reconciliation pass (the `backfillVideoMetadata` run), whether it was started by the schedule, the server-startup pass, or the manual "Rescan files on disk" action on the Maintenance & Rescan settings page. Surfaced read-only on that page so users can see when the last scan ran and what it found or fixed. `videosNotMarkedMissing` counts videos left alone because their folder looked unmounted or most of its videos were not found; `videosMissing` is how many videos were missing after the run (`null` for runs recorded before it was counted). `timed-out` only appears for runs from releases before the folder scan was exempt from the time limit. While a rescan runs, the same endpoint also returns `progress` (`phase` `walk` or `rows`, folders and video files found so far, videos checked out of the total).
 - **Note**: Managed by the application; do not edit by hand.
 
 ## Logging

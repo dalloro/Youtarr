@@ -4,6 +4,7 @@ import {
   Typography,
   Button,
   Alert,
+  AlertTitle,
   Snackbar,
   Divider,
   Paper,
@@ -19,6 +20,7 @@ import {
   ListPlus as PlaylistAddIcon
 } from 'lucide-react';
 import axios from 'axios';
+import { serverErrorMessage } from '../../../utils/requestError';
 import UrlInput from './UrlInput';
 import VideoChip from './VideoChip';
 import DownloadSettingsDialog from './DownloadSettingsDialog';
@@ -26,6 +28,9 @@ import BulkImportDialog from './BulkImportDialog';
 import { VideoInfo, ValidationResponse, DownloadSettings } from './types';
 
 const ENRICH_CHUNK_SIZE = 25;
+// errorCode values of POST /api/checkYoutubeVideoURL this page treats specially.
+const BOT_CHECK_CODE = 'COOKIES_REQUIRED';
+const INVALID_URL_CODE = 'INVALID_URL';
 
 interface EnrichedVideoMeta {
   title: string;
@@ -60,9 +65,10 @@ interface ManualDownloadProps {
   ) => Promise<void>;
   token: string | null;
   defaultResolution?: string;
+  defaultProtect?: boolean;
 }
 
-const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token, defaultResolution = '1080' }) => {
+const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token, defaultResolution = '1080', defaultProtect = false }) => {
   const isMobile = useMediaQuery(breakpoints.down('sm'));
   const [validatedVideos, setValidatedVideos] = useState<VideoInfo[]>([]);
   const [isValidating, setIsValidating] = useState(false);
@@ -73,6 +79,7 @@ const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token,
   const [previouslyDownloadedCount, setPreviouslyDownloadedCount] = useState(0);
   const [showBulkImport, setShowBulkImport] = useState(false);
   const [isEnrichingBulk, setIsEnrichingBulk] = useState(false);
+  const [validationWarning, setValidationWarning] = useState<string | null>(null);
 
   const handleBulkImport = useCallback((videos: VideoInfo[]) => {
     setValidatedVideos(prev => [...prev, ...videos]);
@@ -103,6 +110,7 @@ const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token,
     setIsValidating(true);
     setErrorMessage(null);
     setSuccessMessage(null);
+    setValidationWarning(null);
 
     try {
       const response = await axios.post<ValidationResponse>(
@@ -117,10 +125,15 @@ const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token,
       const { data } = response;
 
       if (!data.isValidUrl) {
-        // Rejected cookies on a members-only video: the URL itself is fine.
-        setErrorMessage(data.errorCode === 'COOKIES_REJECTED' && data.error
-          ? data.error
-          : 'Invalid YouTube URL. Please check the URL and try again.');
+        // A coded error means the URL was fine and the YouTube lookup failed,
+        // so the server's reason is shown; a bot check gets the warning that
+        // stays on screen, since it takes more than a glance to read.
+        const serverReason = data.errorCode && data.errorCode !== INVALID_URL_CODE ? data.error : undefined;
+        if (serverReason && data.errorCode === BOT_CHECK_CODE) {
+          setValidationWarning(serverReason);
+        } else {
+          setErrorMessage(serverReason || 'Invalid YouTube URL. Please check the URL and try again.');
+        }
         return false;
       }
 
@@ -164,10 +177,8 @@ const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token,
       console.error('Error validating URL:', error);
       if (error.response?.status === 429) {
         setErrorMessage('Too many requests. Please wait a moment and try again.');
-      } else if (error.response?.data?.error) {
-        setErrorMessage(error.response.data.error);
       } else {
-        setErrorMessage('Failed to validate URL. Please try again.');
+        setErrorMessage(serverErrorMessage(error, 'Failed to validate URL. Please try again.'));
       }
       return false;
     } finally {
@@ -254,6 +265,16 @@ const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token,
               disabled={isDownloading}
             />
           </Box>
+          {validationWarning && (
+            <Alert
+              severity="warning"
+              onClose={() => setValidationWarning(null)}
+              data-testid="validation-warning"
+            >
+              <AlertTitle>Could not add this video</AlertTitle>
+              {validationWarning}
+            </Alert>
+          )}
           <Box className="flex justify-center">
             <Button
               variant="outlined"
@@ -368,6 +389,7 @@ const ManualDownload: React.FC<ManualDownloadProps> = ({ onStartDownload, token,
         videoCount={validatedVideos.length}
         missingVideoCount={previouslyDownloadedCount}
         defaultResolution={defaultResolution}
+        defaultProtect={defaultProtect}
         mode="manual"
         defaultResolutionSource="global"
         token={token}
