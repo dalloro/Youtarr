@@ -154,6 +154,7 @@ const CHANNEL_CLEANUP_IGNORABLE_FILES = [
   '.ds_store',
   'thumbs.db',
   'desktop.ini',
+  '@eadir',
 ];
 
 /**

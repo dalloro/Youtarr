@@ -56,7 +56,7 @@ function libraryResult(overrides: Record<string, unknown> = {}) {
 
 const page = (
   <LibraryFolders token="token" config={{ ...DEFAULT_CONFIG, youtubeOutputDirectory: '/data' }}
-    isPlatformManaged={{ plexUrl: false, authEnabled: true, useTmpForDownloads: false, ytdlpUpdates: false }}
+    isPlatformManaged={{ plexUrl: false, authEnabled: true, useTmpForDownloads: false, ytdlpUpdates: false, externalApiEnabled: false }}
     deploymentEnvironment={{ isWsl: false, timezone: 'UTC' }} plexLibraries={[]} plexConnectionStatus="not_tested" setSnackbar={jest.fn()} />
 );
 

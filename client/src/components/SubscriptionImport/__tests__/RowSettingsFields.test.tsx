@@ -1,4 +1,5 @@
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { render, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import RowSettingsFields from '../components/RowSettingsFields';
@@ -6,14 +7,16 @@ import { DEFAULT_ROW_SETTINGS } from '../../../types/subscriptionImport';
 
 const showFields = (dispatch: jest.Mock = jest.fn()) => {
   render(
-    <RowSettingsFields
-      channelId="ch1"
-      rowState={{ selected: true, settings: { ...DEFAULT_ROW_SETTINGS } }}
-      dispatch={dispatch}
-      subfolders={[]}
-      createSubfolder={jest.fn(() => Promise.resolve())}
-      defaultSubfolderDisplay={null}
-    />
+    <MemoryRouter>
+      <RowSettingsFields
+        channelId="ch1"
+        rowState={{ selected: true, settings: { ...DEFAULT_ROW_SETTINGS } }}
+        dispatch={dispatch}
+        subfolders={[]}
+        createSubfolder={jest.fn(() => Promise.resolve())}
+        defaultSubfolderDisplay={null}
+      />
+    </MemoryRouter>
   );
 };
 
@@ -23,7 +26,7 @@ describe('RowSettingsFields', () => {
 
     expect(screen.getByLabelText('Auto-download enabled')).toBeInTheDocument();
     expect(screen.getByLabelText('Video Quality')).toBeInTheDocument();
-    expect(screen.getByLabelText('Subfolder')).toBeInTheDocument();
+    expect(screen.getByLabelText('Library folder')).toBeInTheDocument();
     expect(screen.getByLabelText('Content Rating')).toBeInTheDocument();
   });
 

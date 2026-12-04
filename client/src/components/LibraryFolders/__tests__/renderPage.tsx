@@ -20,7 +20,7 @@ export function makePageValue(overrides: Partial<LibraryPageValue> = {}): Librar
   return {
     token: 'token',
     config: { ...DEFAULT_CONFIG, youtubeOutputDirectory: '/usr/src/app/data' },
-    isPlatformManaged: { plexUrl: false, authEnabled: true, useTmpForDownloads: false, ytdlpUpdates: false },
+    isPlatformManaged: { plexUrl: false, authEnabled: true, useTmpForDownloads: false, ytdlpUpdates: false, externalApiEnabled: false },
     timeZone: 'UTC',
     phone: false,
     twoColumn: true,

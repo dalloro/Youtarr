@@ -20,7 +20,7 @@ jest.mock('../../../../../hooks/useContainerWidth', () => ({ useContainerWidth: 
 const f = (name: string, extra: Partial<LibraryFolder> = {}): LibraryFolder => ({ name, layout: 'videos', isDefault: false, hasFiles: false, channels: 0, ...extra });
 const missing = (name: string): LibraryCheckFolder => ({ name, layout: 'videos', hasFiles: true, channels: 1, servers: [{ serverType: 'plex', status: 'missing', libraries: [], issues: [] }] });
 const config = { ...DEFAULT_CONFIG, youtubeOutputDirectory: '/data/yt' };
-const PLATFORM_MANAGED: PlatformManagedState = { plexUrl: false, authEnabled: false, useTmpForDownloads: false, ytdlpUpdates: false };
+const PLATFORM_MANAGED: PlatformManagedState = { plexUrl: false, authEnabled: false, useTmpForDownloads: false, ytdlpUpdates: false, externalApiEnabled: false };
 const PLEX_ONLY: MediaServerStatus = { plex: true, jellyfin: false, emby: false };
 const NO_SERVERS: MediaServerStatus = { plex: false, jellyfin: false, emby: false };
 const PLEX_CHECK: LibraryCheckResponse = { servers: [{ serverType: 'plex', name: 'Plex', reachable: true, error: null }], folders: [] };

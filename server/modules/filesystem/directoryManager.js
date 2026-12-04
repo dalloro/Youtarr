@@ -337,7 +337,11 @@ async function cleanupEmptyChannelDirectory(channelDir, baseDir, options = {}) {
         if (!isIgnorableEntry(entry)) continue;
         const filePath = path.join(channelDir, entry);
         try {
-          await fsPromises.unlink(filePath);
+          if (entry.toLowerCase() === '@eadir') {
+            await fs.remove(filePath);
+          } else {
+            await fsPromises.unlink(filePath);
+          }
           logger.debug({ filePath }, 'Removed ignorable file from channel directory');
         } catch (unlinkErr) {
           if (unlinkErr.code !== 'ENOENT') {

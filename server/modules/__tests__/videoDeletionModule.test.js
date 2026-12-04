@@ -955,7 +955,7 @@ describe('VideoDeletionModule', () => {
         channelCleanup: mockFilesystem.cleanupEmptyChannelDirectory.mock.calls
       }).toEqual({
         showCleanup: 0,
-        channelCleanup: [['/test/output/__TV Shows/Channel', '/test/output', { includeIgnorableFiles: true, anyDepth: false }]]
+        channelCleanup: [['/test/output/__TV Shows/Channel', '/test/output', { includeIgnorableFiles: true, anyDepth: false, keepIf: expect.any(Function) }]]
       });
     });
 
