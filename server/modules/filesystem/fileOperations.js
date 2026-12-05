@@ -120,6 +120,24 @@ async function safeRemove(filePath) {
 }
 
 /**
+ * On Synology DSM synoacl shares, libuv/fs-extra copy preserves a 0000 POSIX
+ * mode while stripping the inherited ACL, leaving copied artwork unreadable by
+ * Plex/Jellyfin. Restore 0644 read bits when a copied regular file has none.
+ *
+ * @param {string} dest - Destination path
+ */
+function ensureReadableFilePermissions(dest) {
+  try {
+    const stat = fs.statSync(dest);
+    if (stat && typeof stat.isFile === 'function' && stat.isFile() && (stat.mode & 0o444) === 0) {
+      fs.chmodSync(dest, 0o644);
+    }
+  } catch {
+    // Best-effort: never fail the copy if stat/chmod is unsupported on this mount
+  }
+}
+
+/**
  * Synchronous copy with the same EPERM/copy_file_range fallback as
  * moveWithRetries, for call sites that use fs.copySync directly.
  *
@@ -137,10 +155,12 @@ function copySyncWithFallback(src, dest, { overwrite = true } = {}) {
         fs.removeSync(dest);
       }
       execFileSync('cp', ['-r', '--', src, dest]);
+      ensureReadableFilePermissions(dest);
       return;
     }
     throw err;
   }
+  ensureReadableFilePermissions(dest);
 }
 
 /**

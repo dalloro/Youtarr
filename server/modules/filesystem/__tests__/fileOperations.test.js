@@ -214,6 +214,24 @@ describe('filesystem/fileOperations', () => {
       expect(() => copySyncWithFallback('/src', '/dest')).toThrow();
       expect(execFileSync).not.toHaveBeenCalled();
     });
+
+    it('should restore 0644 permissions when copied file lands with 0000 mode (Synology ACL quirk)', () => {
+      fs.copySync.mockReturnValueOnce();
+      fs.statSync.mockReturnValueOnce({ isFile: () => true, mode: 0o100000 });
+
+      copySyncWithFallback('/src', '/dest');
+
+      expect(fs.chmodSync).toHaveBeenCalledWith('/dest', 0o644);
+    });
+
+    it('should not call chmodSync when copied file already has read bits', () => {
+      fs.copySync.mockReturnValueOnce();
+      fs.statSync.mockReturnValueOnce({ isFile: () => true, mode: 0o100644 });
+
+      copySyncWithFallback('/src', '/dest');
+
+      expect(fs.chmodSync).not.toHaveBeenCalled();
+    });
   });
 
   describe('safeRemove', () => {
